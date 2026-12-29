@@ -53,12 +53,19 @@ namespace BAKroom.Player
         private float _stepDistance;
         private float _roll;
         private bool _jumpQueued;
+        private Vector2 _smoothLook;
+        private Camera _camera;
+        private float _baseFov = 72f;
+        private float _landDip;
+        private bool _wasGrounded;
 
         private void Awake()
         {
             if (Instance != null && Instance != this) { Destroy(gameObject); return; }
             Instance = this;
             _cc = GetComponent<CharacterController>();
+            _camera = GetComponentInChildren<Camera>(true);
+            if (_camera != null) _baseFov = _camera.fieldOfView;
             _targetYaw = _bodyYaw = _headYaw = transform.eulerAngles.y;
             if (Head == null) Head = transform;
         }
@@ -104,16 +111,19 @@ namespace BAKroom.Player
             float prevHeadYaw = _headYaw;
 
             Vector2 lookDelta = GameInput.LookDelta();
-            float mouseX = lookDelta.x * MouseSensitivity;
-            float mouseY = lookDelta.y * MouseSensitivity;
+            float lookK = 1f - Mathf.Exp(-18f * dt);
+            _smoothLook.x = Mathf.Lerp(_smoothLook.x, lookDelta.x, lookK);
+            _smoothLook.y = Mathf.Lerp(_smoothLook.y, lookDelta.y, lookK);
+            float mouseX = _smoothLook.x * MouseSensitivity;
+            float mouseY = _smoothLook.y * MouseSensitivity;
             _targetYaw += mouseX;
             _pitch = Mathf.Clamp(_pitch - mouseY, -85f, 85f);
 
-            _headYaw = DampAngle(_headYaw, _targetYaw, 30f, dt);
-            _bodyYaw = DampAngle(_bodyYaw, _targetYaw, 11f, dt);
-            _armsYaw = DampAngle(_armsYaw, _targetYaw, 6f, dt);
-            _headPitch = Mathf.Lerp(_headPitch, _pitch, 1f - Mathf.Exp(-30f * dt));
-            _armsPitch = Mathf.Lerp(_armsPitch, _pitch, 1f - Mathf.Exp(-7f * dt));
+            _headYaw = DampAngle(_headYaw, _targetYaw, 20f, dt);
+            _bodyYaw = DampAngle(_bodyYaw, _targetYaw, 8f, dt);
+            _armsYaw = DampAngle(_armsYaw, _targetYaw, 5f, dt);
+            _headPitch = Mathf.Lerp(_headPitch, _pitch, 1f - Mathf.Exp(-20f * dt));
+            _armsPitch = Mathf.Lerp(_armsPitch, _pitch, 1f - Mathf.Exp(-6f * dt));
 
             float yawVelocity = Mathf.DeltaAngle(prevHeadYaw, _headYaw) / dt;
 
@@ -148,7 +158,9 @@ namespace BAKroom.Player
             if (desired.sqrMagnitude > 1f) desired.Normalize();
             desired *= speed;
 
-            float accelK = 1f - Mathf.Exp(-Acceleration * dt);
+            float accelRate = Acceleration;
+            if (_cc != null && !_cc.isGrounded) accelRate *= 0.35f; // в воздухе разгон/торможение инерционнее
+            float accelK = 1f - Mathf.Exp(-accelRate * dt);
             _horizontalVelocity = Vector3.Lerp(_horizontalVelocity, desired, accelK);
 
             if (GhostMode)
@@ -166,8 +178,15 @@ namespace BAKroom.Player
             {
                 if (_cc.isGrounded)
                 {
+                    if (!_wasGrounded && _velocityY < -7f)
+                        _landDip = Mathf.Clamp((-_velocityY - 7f) * 0.007f, 0.01f, 0.06f);
+                    _wasGrounded = true;
                     if (_velocityY < 0f) _velocityY = -2f;
                     if (GameInput.JumpPressed()) _velocityY = JumpSpeed;
+                }
+                else
+                {
+                    _wasGrounded = false;
                 }
                 _velocityY += Gravity * dt;
                 Vector3 velocity = _horizontalVelocity;
@@ -199,6 +218,13 @@ namespace BAKroom.Player
             float swayX = Mathf.Sin(_bobPhase * 0.5f) * 0.018f * Mathf.Clamp01(planarSpeed / 4f);
             if (_cc != null && _cc.isGrounded) bobY += 0f;
 
+            _landDip *= Mathf.Exp(-6.5f * dt);
+            if (_camera != null)
+            {
+                float fovTarget = _baseFov + (IsSprinting ? 7f : 0f) - _crouchAmount * 3.5f;
+                _camera.fieldOfView = Mathf.Lerp(_camera.fieldOfView, fovTarget, 1f - Mathf.Exp(-8f * dt));
+            }
+
             transform.rotation = Quaternion.Euler(0f, _bodyYaw, 0f);
             ApplyHeadPose(bobY, swayX, rollTarget, yawVelocity);
             ApplyArmsPose(dt);
@@ -207,7 +233,7 @@ namespace BAKroom.Player
         private void ApplyHeadPose(float bobY, float swayX, float roll, float yawVelocity)
         {
             if (Head == null) return;
-            float baseY = Mathf.Lerp(1.58f, 1.05f, _crouchAmount);
+            float baseY = Mathf.Lerp(1.58f, 1.05f, _crouchAmount) - _landDip;
             float localYaw = Mathf.DeltaAngle(_bodyYaw, _headYaw);
             Head.localPosition = new Vector3(swayX, baseY + bobY, 0.08f);
             Head.localRotation = Quaternion.Euler(_headPitch, localYaw, roll);

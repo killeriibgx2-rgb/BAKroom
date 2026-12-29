@@ -450,18 +450,30 @@ namespace BAKroom.Level
                 Vector3 local = new Vector3(worldX - centerWorld.x, 0f, worldZ - centerWorld.z);
 
                 float stainSize = 1.15f + degradation * 1.5f + (float)rng.NextDouble() * 0.6f;
-                stain.AddQuad(new Vector3(local.x, CeilingHeight - 0.02f, local.z),
-                    Vector3.right, Vector3.forward, stainSize, stainSize * 0.82f, stainSize, stainSize * 0.82f);
-
                 float radius = 0.65f + degradation * 1.3f + (float)rng.NextDouble() * 0.55f;
+                float puddleRot = (float)rng.NextDouble() * Mathf.PI;
+                float elong = 1.3f + (float)rng.NextDouble() * 0.65f;
+                float cosR = Mathf.Cos(puddleRot);
+                float sinR = Mathf.Sin(puddleRot);
+                Vector3 stainRight = new Vector3(cosR, 0f, -sinR);
+                Vector3 stainFwd = new Vector3(sinR, 0f, cosR);
+                stain.AddQuad(new Vector3(local.x, CeilingHeight - 0.02f, local.z),
+                    stainRight, stainFwd, stainSize * elong * 0.85f, stainSize * 0.85f,
+                    stainSize * elong * 0.85f, stainSize * 0.85f);
+
                 var points = new List<Vector2>();
-                int sides = 11;
-                int seed = unchecked((int)HashCoords(key.x * 31 + i, key.y * 17 - i, WorldSeed ^ 0x33CD));
+                int sides = 16;
+                float ph1 = (float)rng.NextDouble() * 6.283f;
+                float ph2 = (float)rng.NextDouble() * 6.283f;
+                float ph3 = (float)rng.NextDouble() * 6.283f;
                 for (int s = 0; s < sides; s++)
                 {
                     float a = s / (float)sides * Mathf.PI * 2f;
-                    float rr = radius * (0.72f + Hash01(seed + s * 131, seed - s * 17) * 0.5f);
-                    points.Add(new Vector2(Mathf.Cos(a) * rr, Mathf.Sin(a) * rr));
+                    float wobble = 0.82f + 0.15f * Mathf.Sin(3f * a + ph1) + 0.09f * Mathf.Sin(5f * a + ph2)
+                        + 0.05f * Mathf.Sin(8f * a + ph3);
+                    float px = Mathf.Cos(a) * radius * wobble * elong;
+                    float pz = Mathf.Sin(a) * radius * wobble;
+                    points.Add(new Vector2(px * cosR + pz * sinR, -px * sinR + pz * cosR));
                 }
                 puddle.AddPolygonXZ(new Vector3(local.x, 0.015f, local.z), points, 1.4f,
                     new Vector2(centerWorld.x, centerWorld.z));
@@ -506,7 +518,7 @@ namespace BAKroom.Level
             bool positiveSide = rng.NextDouble() < 0.5;
             float width = 0.9f + (float)rng.NextDouble() * 1.5f;
             float height = 0.55f + (float)rng.NextDouble() * 1.15f;
-            float centerY = 0.32f + height * 0.5f + (float)rng.NextDouble() * 0.75f;
+            float centerY = 0.10f + height * 0.5f + (float)rng.NextDouble() * 0.30f; // плесень тянется от пола
             Vector3 c = segment.CenterWorld - chunkCenter;
 
             if (segment.Horizontal)
