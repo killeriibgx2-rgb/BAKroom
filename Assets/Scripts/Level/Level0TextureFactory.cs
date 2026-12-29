@@ -196,7 +196,7 @@ namespace BAKroom.Level
                 name = name,
                 wrapMode = TextureWrapMode.Repeat,
                 filterMode = FilterMode.Bilinear,
-                anisotropy = 8
+                anisoLevel = 8
             };
             tex.SetPixels(pixels);
             tex.Apply(true, false);

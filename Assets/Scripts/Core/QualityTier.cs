@@ -144,12 +144,12 @@ namespace BAKroom.Core
                 urp.maxAdditionalLightsCount = MaxAdditionalLightsPerObject;
             }
 
-            QualitySettings.shadows = Current == Tier.Card ? ShadowQuality.None : ShadowQuality.All;
+            QualitySettings.shadows = Current == Tier.Card ? UnityEngine.ShadowQuality.None : UnityEngine.ShadowQuality.All;
             QualitySettings.shadowDistance = ShadowDistance;
-            QualitySettings.shadowResolution = Current <= Tier.High ? ShadowResolution.High
-                : Current == Tier.Medium ? ShadowResolution.Medium : ShadowResolution.Low;
+            QualitySettings.shadowResolution = Current <= Tier.High ? UnityEngine.ShadowResolution.High
+                : Current == Tier.Medium ? UnityEngine.ShadowResolution.Medium : UnityEngine.ShadowResolution.Low;
             QualitySettings.pixelLightCount = Mathf.Max(2, RealLightPool);
-            QualitySettings.masterTextureLimit = TextureMipmapLimit;
+            QualitySettings.globalTextureMipmapLimit = TextureMipmapLimit;
             QualitySettings.antiAliasing = Current == Tier.Ultra ? 8 : Current == Tier.Card ? 0 : 4;
             QualitySettings.lodBias = Current <= Tier.High ? 1.25f : 0.8f;
 
