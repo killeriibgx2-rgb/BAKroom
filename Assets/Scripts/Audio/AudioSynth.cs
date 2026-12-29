@@ -41,7 +41,7 @@ namespace BAKroom.Audio
 
         private static AudioClip Finish(string name, float[] data)
         {
-            var clip = AudioClip.Create(name, data.Length, 1, Rate);
+            var clip = AudioClip.Create(name, data.Length, 1, Rate, false);
             clip.SetData(data, 0);
             return clip;
         }

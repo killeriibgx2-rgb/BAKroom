@@ -102,7 +102,7 @@ namespace BAKroom.Level
             Instance = this;
 
             // Текстуры всегда собираем в полном размере: на слабом железе их вес режет
-            // masterTextureLimit графического режима, а на мощном не придётся пересобирать мир.
+            // globalTextureMipmapLimit графического режима, а на мощном не придётся пересобирать мир.
             _assets = Level0TextureFactory.Build(true);
             var ub = new MeshBuilder();
             ub.AddBox(Vector3.zero, Vector3.one, 1f);
@@ -416,7 +416,7 @@ namespace BAKroom.Level
                     var renderer = go.AddComponent<MeshRenderer>();
                     renderer.sharedMaterial = mat;
                     renderer.shadowCastingMode = ShadowCastingMode.Off;
-                    renderer.receiveShadow = false;
+                    renderer.receiveShadows = false;
                 }
             }
         }
@@ -445,8 +445,8 @@ namespace BAKroom.Level
             {
                 int ix = rng.Next(4);
                 int iz = rng.Next(4);
-                float worldX = minX + 1.5f + ix * SubCell + (float)(rng.NextDouble() - 0.5) * 1.1;
-                float worldZ = minZ + 1.5f + iz * SubCell + (float)(rng.NextDouble() - 0.5) * 1.1;
+                float worldX = minX + 1.5f + ix * SubCell + (float)(rng.NextDouble() - 0.5) * 1.1f;
+                float worldZ = minZ + 1.5f + iz * SubCell + (float)(rng.NextDouble() - 0.5) * 1.1f;
                 Vector3 local = new Vector3(worldX - centerWorld.x, 0f, worldZ - centerWorld.z);
 
                 float stainSize = 1.15f + degradation * 1.5f + (float)rng.NextDouble() * 0.6f;
@@ -561,7 +561,7 @@ namespace BAKroom.Level
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = castShadow ? ShadowCastingMode.On : ShadowCastingMode.Off;
-            renderer.receiveShadow = receiveShadow;
+            renderer.receiveShadows = receiveShadow;
             if (collider)
             {
                 var mc = go.AddComponent<MeshCollider>();
