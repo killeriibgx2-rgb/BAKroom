@@ -79,12 +79,12 @@ namespace BAKroom.Level
                 var light = go.AddComponent<Light>();
                 light.type = LightType.Spot;
                 light.renderMode = LightRenderMode.ForcePixel;
-                light.spotAngle = 84f;
-                light.innerSpotAngle = 50f;
+                light.spotAngle = 118f;
+                light.innerSpotAngle = 78f;
                 light.color = _lightColor;
                 light.range = 20f;
                 light.intensity = 0f;
-                light.bounceIntensity = 0.1f;
+                light.bounceIntensity = 0.2f;
                 light.shadowBias = 0.02f;
                 light.shadowNormalBias = 0.35f;
                 light.shadows = LightShadows.None;
@@ -154,9 +154,10 @@ namespace BAKroom.Level
                     light.transform.rotation = Quaternion.LookRotation(Vector3.down, Vector3.forward);
                     light.color = _lightColor;
                     light.range = QualityTier.LightRange;
-                    light.spotAngle = 84f;
-                    light.innerSpotAngle = 50f;
+                    light.spotAngle = 118f;
+                    light.innerSpotAngle = 78f;
                     light.shadows = i < QualityTier.ShadowCastingLights ? LightShadows.Soft : LightShadows.None;
+                    light.shadowStrength = 0.72f;
                     light.enabled = true;
                     ActiveLightCount++;
                 }
@@ -185,7 +186,7 @@ namespace BAKroom.Level
                 {
                     v = 0.97f + 0.03f * Mathf.Sin(Time.time * 11f + panel.Phase * 39f);
                 }
-                _pool[i].intensity = 8.5f * panel.BaseIntensity * v;
+                _pool[i].intensity = 7.0f * panel.BaseIntensity * v;
             }
         }
     }

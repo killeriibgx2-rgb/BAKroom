@@ -59,13 +59,13 @@ namespace BAKroom.Core
             switch (tier)
             {
                 case Tier.Ultra:
-                    RenderScale = 1.15f;
+                    RenderScale = 1.0f;
                     ShadowDistance = 100f;
                     ChunkRadius = 4;
                     RealLightPool = 32;
                     ShadowCastingLights = 6;
                     LightSelectionRadius = 55f;
-                    LightRange = 26f;
+                    LightRange = 30f;
                     ReflectionProbesEnabled = true;
                     ReflectionRefreshSeconds = 0.35f;
                     TextureMipmapLimit = 0;
@@ -154,12 +154,12 @@ namespace BAKroom.Core
             QualitySettings.lodBias = Current <= Tier.High ? 1.25f : 0.8f;
 
             RenderSettings.ambientMode = AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.30f, 0.27f, 0.20f, 1f);
+            RenderSettings.ambientLight = new Color(0.37f, 0.33f, 0.245f, 1f);
 
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogDensity = FogDensity;
-            RenderSettings.fogColor = new Color(0.16f, 0.145f, 0.105f, 1f);
+            RenderSettings.fogColor = new Color(0.24f, 0.215f, 0.15f, 1f);
         }
     }
 }

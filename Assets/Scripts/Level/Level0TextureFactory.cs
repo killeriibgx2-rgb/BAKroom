@@ -287,9 +287,9 @@ namespace BAKroom.Level
                     c = Color.Lerp(c, Level0Palette.DirtyOlive, seam * 0.35f);
 
                     // Потёки, низ у пола и тень у потолка.
-                    c = Color.Lerp(c, Level0Palette.DirtyOlive, Smooth01((streak - 0.58f) / 0.25f) * 0.28f);
+                    c = Color.Lerp(c, Level0Palette.DirtyOlive, Smooth01((streak - 0.62f) / 0.25f) * 0.20f);
                     float bottom = 1f - Smooth01(v / 0.55f);
-                    c = Color.Lerp(c, Level0Palette.RottenOlive, bottom * 0.42f);
+                    c = Color.Lerp(c, Level0Palette.RottenOlive, bottom * 0.34f);
                     float top = Smooth01((v - 2.45f) / 0.55f);
                     c = Color.Lerp(c, Level0Palette.DirtyOlive, top * 0.16f);
 
@@ -324,7 +324,7 @@ namespace BAKroom.Level
                     int tileY = Mathf.FloorToInt(v);
                     float tileTint = Hash01(tileX * 17 + 3, tileY * 31 + 5, seed);
                     float large = Fbm(u * 1.15f, v * 1.15f, seed);
-                    Color c = Color.Lerp(Level0Palette.DirtyOlive, Level0Palette.CarpetAccent, 0.3f + 0.4f * tileTint + 0.3f * large);
+                    Color c = Color.Lerp(Level0Palette.DirtyOlive, Level0Palette.CarpetAccent, 0.34f + 0.20f * tileTint + 0.42f * large);
 
                     // Петлевой ворс: высокочастотное зерно + короткие направленные волокна.
                     float fiber = Fbm(u * 85f, v * 20f, seed + 31, 2);
@@ -339,11 +339,11 @@ namespace BAKroom.Level
                     float sv = v - Mathf.Floor(v);
                     float seamDist = Mathf.Min(Mathf.Min(su, 1f - su), Mathf.Min(sv, 1f - sv));
                     float seam = 1f - Smooth01(seamDist / 0.012f);
-                    c = Color.Lerp(c, Level0Palette.RottenOlive, seam * 0.5f);
+                    c = Color.Lerp(c, Level0Palette.RottenOlive, seam * 0.30f);
 
                     // Влажное прожатие и тёмные пятна.
                     float damp = Smooth01((Fbm(u * 0.8f + 9f, v * 0.8f, seed + 5) - 0.55f) / 0.22f);
-                    c = Color.Lerp(c, Level0Palette.RottenOlive, damp * 0.55f);
+                    c = Color.Lerp(c, Level0Palette.RottenOlive, damp * 0.45f);
 
                     c.a = 1f;
                     color[y * size + x] = c;
@@ -402,7 +402,8 @@ namespace BAKroom.Level
                         float dd = d - 0.21f;
                         ring += Mathf.Exp(-(dd * dd) / 0.0018f);
                     }
-                    c = Color.Lerp(c, new Color(0.45f, 0.36f, 0.22f), Mathf.Clamp01(ring) * 0.38f);
+                    float ringMask = Hash01(tileX * 7 + 1, tileY * 13 + 2, seed + 44) > 0.45f ? 1f : 0.12f;
+                    c = Color.Lerp(c, new Color(0.45f, 0.36f, 0.22f), Mathf.Clamp01(ring) * 0.20f * ringMask);
 
                     float grain = (Hash01(x, y, seed + 21) - 0.5f) * 0.045f;
                     c.r = Mathf.Clamp01(c.r + grain);
@@ -427,9 +428,9 @@ namespace BAKroom.Level
                     float u = x / (float)size;
                     float n = Fbm(u * 6f, v * 6f, seed);
                     float detail = Fbm(u * 26f, v * 26f, seed + 3);
-                    float a = Smooth01((n - 0.52f) / 0.18f) * (0.35f + 0.65f * detail);
-                    Color c = Color.Lerp(Level0Palette.RottenOlive, new Color(0.16f, 0.21f, 0.12f), detail);
-                    c.a = Mathf.Clamp01(a * 0.92f);
+                    float a = Smooth01((n - 0.58f) / 0.16f) * (0.30f + 0.60f * detail);
+                    Color c = Color.Lerp(Level0Palette.RottenOlive, new Color(0.30f, 0.32f, 0.20f), detail);
+                    c.a = Mathf.Clamp01(a * 0.58f);
                     pixels[y * size + x] = c;
                 }
             }
@@ -452,7 +453,8 @@ namespace BAKroom.Level
                     float ring = 0.5f + 0.5f * Mathf.Sin((r + wobble) * 95f);
                     float falloff = 1f - Smooth01((r - 0.18f) / 0.32f);
                     float center = 1f - Smooth01((r - 0.05f) / 0.2f);
-                    float a = falloff * (0.18f + 0.3f * ring + 0.28f * center);
+                    float breakup = 0.55f + 0.5f * Fbm(u * 9f, v * 9f, seed + 9);
+                    float a = falloff * (0.15f + 0.22f * ring + 0.22f * center) * breakup;
                     Color c = Color.Lerp(new Color(0.24f, 0.18f, 0.1f), Level0Palette.RottenOlive, Fbm(u * 9f, v * 9f, seed + 2));
                     c.a = Mathf.Clamp01(a);
                     pixels[y * size + x] = c;
