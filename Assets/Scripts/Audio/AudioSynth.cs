@@ -1,145 +1,125 @@
-using System;
 using UnityEngine;
 
 namespace BAKroom.Audio
 {
     /// <summary>
-    /// Процедурный звук без ассетов: дрон, шаги, капли, шёпот, сердцебиение, рёв.
-    /// Создаются AudioClip из массивов float прямо в кодах.
+    /// Процедурные звуковые клипы без ассетов. Важно: каждый клип обязательно
+    /// заполняется через SetData — просто создать AudioClip недостаточно.
     /// </summary>
     public static class AudioSynth
     {
+        private const int Rate = 44100;
+
         private static AudioClip _drone;
         private static AudioClip _step;
         private static AudioClip _stepSprint;
         private static AudioClip _drip;
-        private static AudioClip _whisper;
-        private static AudioClip _heartbeat;
-        private static AudioClip _growl;
-        private static AudioClip _battery;
-        private static AudioClip _death;
+        private static AudioClip _uiClick;
 
-        private const int Rate = 44100;
+        public static AudioClip Drone => _drone ?? (_drone = CreateDrone());
+        public static AudioClip Step => _step ?? (_step = CreateStep(false));
+        public static AudioClip StepSprint => _stepSprint ?? (_stepSprint = CreateStep(true));
+        public static AudioClip Drip => _drip ?? (_drip = CreateDrip());
+        public static AudioClip UiClick => _uiClick ?? (_uiClick = CreateClick());
 
-        public static AudioClip Drone => _drone ??= CreateDrone();
-        public static AudioClip Step => _step ??= CreateStep(0.11f, 0.5f);
-        public static AudioClip StepSprint => _stepSprint ??= CreateStep(0.09f, 0.8f);
-        public static AudioClip Drip => _drip ??= CreateDrip();
-        public static AudioClip Whisper => _whisper ??= CreateWhisper();
-        public static AudioClip Heartbeat => _heartbeat ??= CreateHeartbeat();
-        public static AudioClip Growl => _growl ??= CreateGrowl();
-        public static AudioClip Battery => _battery ??= CreateBlip(600f, 950f, 0.16f, 0.5f);
-        public static AudioClip Death => _death ??= CreateDeath();
+        private struct DeterministicRng
+        {
+            private uint _s;
+            public DeterministicRng(int seed)
+            {
+                _s = unchecked((uint)seed);
+                if (_s == 0) _s = 2166136261u;
+            }
+            public float NextFloat()
+            {
+                _s ^= _s << 13;
+                _s ^= _s >> 17;
+                _s ^= _s << 5;
+                return (_s >> 8) * (1f / 16777216f);
+            }
+        }
+
+        private static AudioClip Finish(string name, float[] data)
+        {
+            var clip = AudioClip.Create(name, data.Length, 1, Rate);
+            clip.SetData(data, 0);
+            return clip;
+        }
 
         private static AudioClip CreateDrone()
         {
-            int n = Rate * 6;
+            const int seconds = 8;
+            int n = Rate * seconds;
             var data = new float[n];
+            var rng = new DeterministicRng(4409);
+            float noiseState = 0f;
             for (int i = 0; i < n; i++)
             {
-                float t = (float)i / Rate;
-                float s = Mathf.Sin(t * 46f * Mathf.Deg2Rad * 2f) * 0.30f
-                        + Mathf.Sin(t * 49f * Mathf.Deg2Rad * 2f) * 0.22f
-                        + Mathf.Sin(t * 23f * Mathf.Deg2Rad * 2f) * 0.18f;
-                float noise = (UnityEngine.Random.value * 2f - 1f) * 0.05f;
-                float fade = 0.5f + 0.5f * Mathf.Sin(t * 0.21f);
-                data[i] = (s * 0.6f + noise) * fade * 0.5f;
+                float t = i / (float)Rate;
+                // Все частоты подобраны целым числом циклов на 8 секунд — петля без щелчка.
+                float tone = Mathf.Sin(2f * Mathf.PI * 50f * t) * 0.22f
+                           + Mathf.Sin(2f * Mathf.PI * 100f * t) * 0.11f
+                           + Mathf.Sin(2f * Mathf.PI * 150f * t + 1.3f) * 0.045f
+                           + Mathf.Sin(2f * Mathf.PI * 212f * t) * 0.018f;
+                noiseState = noiseState * 0.94f + (rng.NextFloat() * 2f - 1f) * 0.06f;
+                float env = 0.82f + 0.18f * Mathf.Sin(2f * Mathf.PI * 4f * t / seconds);
+                data[i] = (tone * 0.75f + noiseState * 0.35f) * env * 0.55f;
             }
-            return AudioClip.Create("BAK_Drone", n, 1, Rate);
+            return Finish("BAKroom_DroneHum", data);
         }
 
-        private static AudioClip CreateStep(float seconds, float gain)
+        private static AudioClip CreateStep(bool sprint)
         {
+            float seconds = sprint ? 0.13f : 0.18f;
             int n = Mathf.CeilToInt(Rate * seconds);
             var data = new float[n];
+            var rng = new DeterministicRng(sprint ? 7107 : 6203);
+            float phase = 0f;
+            float lowState = 0f;
             for (int i = 0; i < n; i++)
             {
-                float t = (float)i / Rate;
-                float env = Mathf.Exp(-t * 26f);
-                data[i] = (UnityEngine.Random.value * 2f - 1f) * env * gain;
+                float t = i / (float)Rate;
+                float freq = Mathf.Lerp(105f, 58f, t / seconds);
+                phase += 2f * Mathf.PI * freq / Rate;
+                float noise = rng.NextFloat() * 2f - 1f;
+                lowState = lowState * 0.72f + noise * 0.28f;
+                float env = Mathf.Exp(-t * (sprint ? 30f : 24f));
+                data[i] = (Mathf.Sin(phase) * 0.35f + lowState * 0.75f + noise * 0.18f) * env * (sprint ? 0.75f : 0.58f);
             }
-            return AudioClip.Create("BAK_Step", n, 1, Rate);
+            return Finish(sprint ? "BAKroom_StepSprint" : "BAKroom_Step", data);
         }
 
         private static AudioClip CreateDrip()
         {
-            int n = Rate * 0.35;
+            int n = Mathf.CeilToInt(Rate * 0.42f);
             var data = new float[n];
+            var rng = new DeterministicRng(5511);
+            float phase = 0f;
             for (int i = 0; i < n; i++)
             {
-                float t = (float)i / Rate;
-                float freq = Mathf.Lerp(900f, 240f, t);
-                data[i] = Mathf.Sin(t * freq * Mathf.Deg2Rad * 2f) * Mathf.Exp(-t * 14f) * 0.4f;
+                float t = i / (float)Rate;
+                float freq = 240f + 680f * Mathf.Exp(-t * 7f);
+                phase += 2f * Mathf.PI * freq / Rate;
+                float env = Mathf.Exp(-t * 11f);
+                float click = t < 0.004f ? (rng.NextFloat() * 2f - 1f) * (1f - t / 0.004f) * 0.25f : 0f;
+                data[i] = (Mathf.Sin(phase) * 0.55f + click) * env;
             }
-            return AudioClip.Create("BAK_Drip", n, 1, Rate);
+            return Finish("BAKroom_Drip", data);
         }
 
-        private static AudioClip CreateWhisper()
+        private static AudioClip CreateClick()
         {
-            int n = Rate * 1.4;
+            int n = Mathf.CeilToInt(Rate * 0.07f);
             var data = new float[n];
+            float phase = 0f;
             for (int i = 0; i < n; i++)
             {
-                float t = (float)i / Rate;
-                float lfo = 0.5f + 0.5f * Mathf.Sin(t * 3.1f);
-                data[i] = (UnityEngine.Random.value * 2f - 1f) * lfo * Mathf.Exp(-t * 0.8f) * 0.3f;
+                float t = i / (float)Rate;
+                float freq = Mathf.Lerp(1750f, 850f, t / 0.07f);
+                phase += 2f * Mathf.PI * freq / Rate;
+                data[i] = Mathf.Sin(phase) * Mathf.Exp(-t * 55f) * 0.35f;
             }
-            return AudioClip.Create("BAK_Whisper", n, 1, Rate);
-        }
-
-        private static AudioClip CreateHeartbeat()
-        {
-            int n = Rate * 0.6;
-            var data = new float[n];
-            for (int i = 0; i < n; i++)
-            {
-                float t = (float)i / Rate;
-                float thump = Mathf.Exp(-t * 22f) * Mathf.Sin(t * 55f * Mathf.Deg2Rad * 2f);
-                float second = t > 0.22f ? Mathf.Exp(-(t - 0.22f) * 26f) * Mathf.Sin((t - 0.22f) * 58f * Mathf.Deg2Rad * 2f) : 0f;
-                data[i] = (thump + second * 0.7f) * 0.5f;
-            }
-            return AudioClip.Create("BAK_Heartbeat", n, 1, Rate);
-        }
-
-        private static AudioClip CreateGrowl()
-        {
-            int n = Rate * 0.9;
-            var data = new float[n];
-            for (int i = 0; i < n; i++)
-            {
-                float t = (float)i / Rate;
-                float freq = 70f + 30f * Mathf.Sin(t * 5f);
-                float saw = 2f * (t * freq * Mathf.Deg2Rad - Mathf.Floor(t * freq * Mathf.Deg2Rad + 0.5f));
-                data[i] = saw * Mathf.Exp(-t * 3f) * Mathf.Lerp(0.2f, 0.7f, t) * 0.35f;
-            }
-            return AudioClip.Create("BAK_Growl", n, 1, Rate);
-        }
-
-        private static AudioClip CreateBlip(float f0, float f1, float seconds, float gain)
-        {
-            int n = Mathf.CeilToInt(Rate * seconds);
-            var data = new float[n];
-            for (int i = 0; i < n; i++)
-            {
-                float t = (float)i / Rate;
-                float freq = Mathf.Lerp(f0, f1, t);
-                data[i] = Mathf.Sin(t * freq * Mathf.Deg2Rad * 2f) * Mathf.Exp(-t * 18f) * gain;
-            }
-            return AudioClip.Create("BAK_Blip", n, 1, Rate);
-        }
-
-        private static AudioClip CreateDeath()
-        {
-            int n = Rate * 2.2;
-            var data = new float[n];
-            for (int i = 0; i < n; i++)
-            {
-                float t = (float)i / Rate;
-                float tone = Mathf.Sin(t * Mathf.Lerp(180f, 45f, t) * Mathf.Deg2Rad * 2f) * Mathf.Exp(-t * 1.5f) * 0.4f;
-                float noise = (UnityEngine.Random.value * 2f - 1f) * Mathf.Exp(-t * 2.2f) * 0.25f;
-                data[i] = tone + noise;
-            }
-            return AudioClip.Create("BAK_Death", n, 1, Rate);
+            return Finish("BAKroom_UIClick", data);
         }
     }
 }
