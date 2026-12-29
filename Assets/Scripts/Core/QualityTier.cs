@@ -23,6 +23,7 @@ namespace BAKroom.Core
         }
 
         private const string PlayerPrefKey = "BAKroom.QualityTier.v2";
+        private static bool _hasApplied;
 
         public static Tier Current { get; private set; } = LoadSaved();
 
@@ -49,6 +50,8 @@ namespace BAKroom.Core
 
         public static void Apply(Tier tier)
         {
+            if (_hasApplied && tier == Current) return;
+            _hasApplied = true;
             Current = tier;
             PlayerPrefs.SetInt(PlayerPrefKey, (int)tier);
             PlayerPrefs.Save();
@@ -133,7 +136,7 @@ namespace BAKroom.Core
 
         private static void ApplyToEngines()
         {
-            var urp = GraphicsSettings.renderPipelineAsset as UniversalRenderPipelineAsset;
+            var urp = GraphicsSettings.defaultRenderPipeline as UniversalRenderPipelineAsset;
             if (urp != null)
             {
                 urp.renderScale = RenderScale;

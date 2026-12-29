@@ -56,7 +56,7 @@ namespace BAKroom.Editor
 
         private static void EnsureUrpAsset()
         {
-            if (GraphicsSettings.renderPipelineAsset is UniversalRenderPipelineAsset) return;
+            if (GraphicsSettings.defaultRenderPipeline is UniversalRenderPipelineAsset) return;
 
             UniversalRenderPipelineAsset asset = AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>(UrpAssetPath);
             if (asset == null)
@@ -74,7 +74,7 @@ namespace BAKroom.Editor
                 AssetDatabase.SaveAssets();
             }
 
-            GraphicsSettings.renderPipelineAsset = asset;
+            GraphicsSettings.defaultRenderPipeline = asset;
         }
     }
 }
