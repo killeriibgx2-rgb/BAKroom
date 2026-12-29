@@ -1,274 +1,691 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+using BAKroom.Audio;
 using BAKroom.Core;
-using BAKroom.Player;
 
 namespace BAKroom.Level
 {
     /// <summary>
-    /// Процедурный Level 0: бесконечная сетка помещений с дверными проёмами,
-    /// жёлтые стены, мигающие света, лужи (отражения), давление по глубине —
-    /// чем дальше от старта, тем темнее, больше плесени и жути, меньше света.
-    /// Уровни бесконечны, генерация по требованию вокруг игрока.
+    /// Процедурный бесконечный Level 0.
+    ///
+    /// Ключевое правило атмосферы: есть центр мира, и чем дальше от него, тем сильнее
+    /// деградация — больше плесени и влаги, больше мёртвых/мигающих панелей, больше
+    /// тёмных мест, протекающих потолков и луж. Границы заданы чанками 12×12 м, но
+    /// сама деградация считается по мировой позиции, поэтому кольца не читаются как зоны.
+    ///
+    /// Генерация детерминированная: один и тот же чанк всегда выглядит одинаково,
+    /// независимо от того, с какой стороны подошёл игрок.
     /// </summary>
     public class LevelGenerator : MonoBehaviour
     {
-        [Header("Разметка")]
-        public float CellSize = 24f;
-        public float WallHeight = 5f;
-        public float DoorWidth = 4f;
+        public static LevelGenerator Instance { get; private set; }
 
-        [Header("Цвета и атмосфера")]
-        public Color SurfaceColor = new Color(0.86f, 0.72f, 0.38f);
-        public Color DeepSurfaceColor = new Color(0.30f, 0.34f, 0.20f);
-        public Color FloorColor = new Color(0.55f, 0.50f, 0.36f);
-        public Color DeepFloorColor = new Color(0.18f, 0.20f, 0.14f);
-        public Color CeilingColor = new Color(0.72f, 0.64f, 0.32f);
-        public Color DeepCeilingColor = new Color(0.16f, 0.18f, 0.10f);
+        public enum PanelState { Stable, Flicker, Dead }
 
-        [Header("Глубина (давление)")]
-        public float DepthScale = 60f;
+        public sealed class PanelRecord
+        {
+            public Vector3 Position;
+            public Vector2Int ChunkKey;
+            public PanelState State;
+            public int Seed;
+            public float Phase;
+            public float BaseIntensity;
+        }
 
-        private PlayerController _player;
-        private Material _wallMat, _floorMat, _ceilMat, _doorMat, _puddleMat;
+        public sealed class LeakRecord
+        {
+            public Vector2Int ChunkKey;
+            public Vector3 FloorPosition;
+            public Vector3 LocalPosition;
+            public float Radius;
+            public float Period;
+            public float PhaseOffset;
+            public float PreviousPhase;
+            public GameObject Droplet;
+        }
+
+        public const float ChunkSize = 12f;
+        public const float SubCell = 3f;
+        public const float CeilingHeight = 3.1f;
+
+        public int WorldSeed = 20261229;
+
+        public IReadOnlyList<PanelRecord> Panels => _panels;
+        public IReadOnlyList<LeakRecord> Leaks => _leaks;
+        public int LoadedChunkCount => _chunks.Count;
+        public int PanelsVersion { get; private set; }
+
+        private sealed class FlickerPanel
+        {
+            public Material Material;
+            public int Seed;
+            public float Phase;
+        }
+
+        private sealed class ChunkData
+        {
+            public GameObject Root;
+            public readonly List<Mesh> Meshes = new List<Mesh>();
+            public readonly List<Material> ClonedMaterials = new List<Material>();
+            public readonly List<FlickerPanel> FlickerPanels = new List<FlickerPanel>();
+            public readonly List<LeakRecord> Leaks = new List<LeakRecord>();
+        }
+
+        private struct WallSegment
+        {
+            public Vector3 CenterWorld;
+            public bool Horizontal;
+        }
+
+        private readonly Dictionary<Vector2Int, ChunkData> _chunks = new Dictionary<Vector2Int, ChunkData>();
+        private readonly List<PanelRecord> _panels = new List<PanelRecord>();
+        private readonly List<LeakRecord> _leaks = new List<LeakRecord>();
+        private readonly List<FlickerPanel> _flickerPanels = new List<FlickerPanel>();
+
+        private Transform _player;
+        private Level0Assets _assets;
+        private Mesh _unitBoxMesh;
         private GameObject _root;
-        private Dictionary<Vector2Int, GameObject> _cells = new Dictionary<Vector2Int, GameObject>();
-        private Dictionary<Vector2Int, ReflectionProbe> _probes = new Dictionary<Vector2Int, ReflectionProbe>();
-        private HashSet<Vector2Int> _active = new HashSet<Vector2Int>();
-        private Vector2Int _lastProbeCell = new Vector2Int(int.MinValue, int.MinValue);
+        private ReflectionProbe _probe;
+        private Color _flickerEmission = new Color(1.9f, 1.62f, 1.02f, 1f);
 
-        public float Depth => _player != null
-            ? Mathf.Clamp(Vector3.Distance(_player.transform.position, Vector3.zero) / DepthScale, 0f, 1f)
-            : 0f;
+        private bool _initialized;
+        private bool _hasLastCenter;
+        private Vector2Int _lastCenter;
+        private float _streamTimer;
+        private float _probeTimer;
 
         private void Awake()
         {
-            _root = new GameObject("LevelRoot");
-            transform.SetParent(_root.transform);
+            if (Instance != null && Instance != this) { Destroy(gameObject); return; }
+            Instance = this;
 
-            _wallMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            _floorMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            _ceilMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            _doorMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            _puddleMat = new Material(Shader.Find("BAKroom/Puddle"));
+            // Текстуры всегда собираем в полном размере: на слабом железе их вес режет
+            // masterTextureLimit графического режима, а на мощном не придётся пересобирать мир.
+            _assets = Level0TextureFactory.Build(true);
+            var ub = new MeshBuilder();
+            ub.AddBox(Vector3.zero, Vector3.one, 1f);
+            _unitBoxMesh = ub.Build("Level0_UnitBox");
 
-            // Прозрачная вода без теней, чтобы лужи читались как отражения.
-            _puddleMat.SetFloat("_Metallic", 0f);
-            _puddleMat.SetFloat("_Smoothness", 0.1f);
+            _root = new GameObject("Level0Chunks");
+            _root.transform.SetParent(transform, false);
+
+            QualityTier.Changed += OnQualityChanged;
         }
 
-        public void Init(PlayerController player)
+        private void OnDestroy()
+        {
+            QualityTier.Changed -= OnQualityChanged;
+            ClearAllChunks();
+            if (_unitBoxMesh != null) Destroy(_unitBoxMesh);
+            if (_assets != null) _assets.Dispose();
+            if (Instance == this) Instance = null;
+        }
+
+        public void Init(Transform player)
         {
             _player = player;
-            GenerateAround(Vector2Int.Zero, 1);
+            EnsureReflectionProbe();
+            _initialized = true;
+            RefreshReflectionProbe();
+            StreamAroundPlayer(true);
         }
 
         private void Update()
         {
+            if (!_initialized) return;
+
+            _streamTimer -= Time.deltaTime;
+            if (_streamTimer <= 0f)
+            {
+                _streamTimer = 0.2f;
+                StreamAroundPlayer(false);
+            }
+
+            UpdateFlickerMaterials();
+            UpdateDroplets();
+            UpdateReflectionProbe();
+        }
+
+        /// <summary>Деградация мира в точке: 0 — целый центр, 1 — глубокие недра Level 0.</summary>
+        public float DegradationAt(Vector3 pos)
+        {
+            float r = Mathf.Sqrt(pos.x * pos.x + pos.z * pos.z);
+            float radial = 1f - Mathf.Exp(-r / 95f);
+            float noise = Mathf.PerlinNoise((pos.x + WorldSeed * 0.131f) * 0.014f,
+                                            (pos.z - WorldSeed * 0.171f) * 0.014f);
+            float d = Mathf.Clamp01(radial * 0.92f + (noise - 0.5f) * 0.24f);
+            float centerFade = Mathf.SmoothStep(0f, 14f, r);
+            return d * centerFade;
+        }
+
+        public bool TryGetRandomLeakNear(Vector3 center, float radius, out Vector3 position)
+        {
+            position = Vector3.zero;
+            if (_leaks.Count == 0) return false;
+            for (int i = 0; i < 16; i++)
+            {
+                LeakRecord leak = _leaks[UnityEngine.Random.Range(0, _leaks.Count)];
+                if ((leak.FloorPosition - center).sqrMagnitude <= radius * radius)
+                {
+                    position = leak.FloorPosition;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public void RebuildAll(int seed)
+        {
+            WorldSeed = seed;
+            RefreshForQuality();
+        }
+
+        public void RefreshForQuality()
+        {
+            ClearAllChunks();
+            _hasLastCenter = false;
+            RefreshReflectionProbe();
+            if (_initialized) StreamAroundPlayer(true);
+        }
+
+        private void OnQualityChanged(QualityTier.Tier tier)
+        {
+            RefreshForQuality();
+        }
+
+        private void StreamAroundPlayer(bool force)
+        {
             if (_player == null) return;
-            Vector2Int center = CellOf(_player.transform.position);
-            GenerateAround(center, 2);
-            CullFar(center);
+            Vector2Int center = ChunkOf(_player.position);
+            if (!force && _hasLastCenter && center == _lastCenter) return;
 
-            // Обновляем отражения проб в клетке игрока (и соседних), чтобы лужи читались
-            if (QualityTier.ReflectionsEnabled && center != _lastProbeCell)
-            {
-                _lastProbeCell = center;
-                RefreshProbes(center, 1);
-            }
-        }
-
-        private void RefreshProbes(Vector2Int center, int radius)
-        {
+            int radius = QualityTier.ChunkRadius;
             for (int dx = -radius; dx <= radius; dx++)
-                for (int dz = -radius; dz <= radius; dz++)
-                {
-                    Vector2Int key = center + new Vector2Int(dx, dz);
-                    if (_probes.TryGetValue(key, out var probe) && probe != null)
-                        probe.RenderProbe();
-                }
+            for (int dz = -radius; dz <= radius; dz++)
+            {
+                Vector2Int key = new Vector2Int(center.x + dx, center.y + dz);
+                if (!_chunks.ContainsKey(key)) BuildChunk(key);
+            }
+
+            var toRemove = new List<Vector2Int>();
+            foreach (Vector2Int key in _chunks.Keys)
+            {
+                int cheb = Mathf.Max(Mathf.Abs(key.x - center.x), Mathf.Abs(key.y - center.y));
+                if (cheb > radius + 1) toRemove.Add(key);
+            }
+            for (int i = 0; i < toRemove.Count; i++) DestroyChunk(toRemove[i]);
+
+            _lastCenter = center;
+            _hasLastCenter = true;
+            PanelsVersion++;
+            if (QualityTier.ReflectionProbesEnabled && _probe != null) _probe.RenderProbe();
         }
 
-        private Vector2Int CellOf(Vector3 pos) =>
-            new Vector2Int(Mathf.FloorToInt(pos.x / CellSize), Mathf.FloorToInt(pos.z / CellSize));
-
-        private void GenerateAround(Vector2Int center, int radius)
+        private static Vector2Int ChunkOf(Vector3 pos)
         {
-            for (int dx = -radius; dx <= radius; dx++)
-                for (int dz = -radius; dz <= radius; dz++)
-                {
-                    Vector2Int key = center + new Vector2Int(dx, dz);
-                    if (_cells.ContainsKey(key)) continue;
-                    BuildCell(key);
-                }
+            return new Vector2Int(Mathf.FloorToInt(pos.x / ChunkSize), Mathf.FloorToInt(pos.z / ChunkSize));
         }
 
-        private void CullFar(Vector2Int center)
+        private void ClearAllChunks()
         {
-            List<Vector2Int> toRemove = null;
-            foreach (var key in _active)
+            if (_chunks.Count == 0) return;
+            var keys = new List<Vector2Int>(_chunks.Keys);
+            for (int i = 0; i < keys.Count; i++) DestroyChunk(keys[i]);
+            _hasLastCenter = false;
+        }
+
+        private void DestroyChunk(Vector2Int key)
+        {
+            if (!_chunks.TryGetValue(key, out ChunkData data)) return;
+            _chunks.Remove(key);
+            _panels.RemoveAll(p => p.ChunkKey == key);
+            _leaks.RemoveAll(l => l.ChunkKey == key);
+            for (int i = 0; i < data.FlickerPanels.Count; i++) _flickerPanels.Remove(data.FlickerPanels[i]);
+            for (int i = 0; i < data.Meshes.Count; i++) if (data.Meshes[i] != null) Destroy(data.Meshes[i]);
+            for (int i = 0; i < data.ClonedMaterials.Count; i++) if (data.ClonedMaterials[i] != null) Destroy(data.ClonedMaterials[i]);
+            if (data.Root != null) Destroy(data.Root);
+            PanelsVersion++;
+        }
+
+        private void BuildChunk(Vector2Int key)
+        {
+            Vector3 centerWorld = new Vector3(key.x * ChunkSize + ChunkSize * 0.5f, 0f, key.y * ChunkSize + ChunkSize * 0.5f);
+            float minX = key.x * ChunkSize;
+            float minZ = key.y * ChunkSize;
+            float degradation = DegradationAt(centerWorld);
+
+            var rng = new System.Random(unchecked((int)HashCoords(key.x, key.y, WorldSeed)));
+            var data = new ChunkData();
+            var root = new GameObject($"Chunk_{key.x}_{key.y}");
+            root.transform.SetParent(_root.transform, false);
+            root.transform.position = centerWorld;
+            data.Root = root;
+
+            var wall = new MeshBuilder();
+            var trim = new MeshBuilder();
+            var floor = new MeshBuilder();
+            var ceil = new MeshBuilder();
+            var panelFrame = new MeshBuilder();
+            var panelOn = new MeshBuilder();
+            var panelDead = new MeshBuilder();
+            var mold = new MeshBuilder();
+            var stain = new MeshBuilder();
+            var puddle = new MeshBuilder();
+            var debris = new MeshBuilder();
+
+            // Пол и потолок. UV привязаны к мировым координатам: швы на границах чанков не видны.
+            floor.AddQuad(Vector3.zero, Vector3.right, Vector3.back, ChunkSize, ChunkSize, 2f, 2f,
+                new Vector2(minX / 2f, (minZ + ChunkSize) / 2f));
+            ceil.AddQuad(new Vector3(0f, CeilingHeight, 0f), Vector3.right, Vector3.forward, ChunkSize, ChunkSize, 1.2f, 1.2f,
+                new Vector2(minX / 1.2f, minZ / 1.2f));
+
+            // Freestanding-сегменты стен и колонны. Границы чанка принадлежат западной/южной стороне,
+            // поэтому соседние чанки никогда не дублируют одну и ту же стену.
+            float wallProbability = 0.19f + degradation * 0.07f;
+            var segments = new List<WallSegment>();
+
+            for (int line = 0; line < 4; line++)
             {
-                if (Vector2Int.Distance(key, center) > 3)
+                float lineZ = minZ + line * SubCell;
+                for (int seg = 0; seg < 4; seg++)
                 {
-                    toRemove ??= new List<Vector2Int>();
-                    toRemove.Add(key);
+                    if (rng.NextDouble() >= wallProbability) continue;
+                    var mid = new Vector3(minX + seg * SubCell + SubCell * 0.5f, 0f, lineZ);
+                    if (HorizontalDistance(mid, Vector3.zero) < 4f) continue;
+                    segments.Add(new WallSegment { CenterWorld = mid, Horizontal = true });
                 }
             }
-            if (toRemove != null)
+            for (int line = 0; line < 4; line++)
             {
-                foreach (var key in toRemove)
+                float lineX = minX + line * SubCell;
+                for (int seg = 0; seg < 4; seg++)
                 {
-                    _active.Remove(key);
-                    _probes.Remove(key);
-                    if (_cells.TryGetValue(key, out var go)) Destroy(go);
-                    _cells.Remove(key);
+                    if (rng.NextDouble() >= wallProbability) continue;
+                    var mid = new Vector3(lineX, 0f, minZ + seg * SubCell + SubCell * 0.5f);
+                    if (HorizontalDistance(mid, Vector3.zero) < 4f) continue;
+                    segments.Add(new WallSegment { CenterWorld = mid, Horizontal = false });
+                }
+            }
+
+            for (int i = 0; i < segments.Count; i++)
+            {
+                WallSegment s = segments[i];
+                Vector3 local = s.CenterWorld - centerWorld;
+                if (s.Horizontal)
+                {
+                    wall.AddBox(new Vector3(local.x, CeilingHeight * 0.5f, local.z), new Vector3(SubCell, CeilingHeight, 0.18f), 3f);
+                    trim.AddBox(new Vector3(local.x, 0.07f, local.z), new Vector3(SubCell, 0.14f, 0.24f), 1f);
+                }
+                else
+                {
+                    wall.AddBox(new Vector3(local.x, CeilingHeight * 0.5f, local.z), new Vector3(0.18f, CeilingHeight, SubCell), 3f);
+                    trim.AddBox(new Vector3(local.x, 0.07f, local.z), new Vector3(0.24f, 0.14f, SubCell), 1f);
+                }
+                AddWallMold(s, mold, rng, degradation, centerWorld);
+            }
+
+            // Колонны на пересечениях сетки (только запад/юг — без дублей на границах).
+            for (int ix = 0; ix < 4; ix++)
+            for (int iz = 0; iz < 4; iz++)
+            {
+                if (rng.NextDouble() >= 0.55) continue;
+                var world = new Vector3(minX + ix * SubCell, 0f, minZ + iz * SubCell);
+                if (HorizontalDistance(world, Vector3.zero) < 3f) continue;
+                Vector3 local = world - centerWorld;
+                wall.AddBox(new Vector3(local.x, CeilingHeight * 0.5f, local.z), new Vector3(0.48f, CeilingHeight, 0.48f), 3f);
+                AddPillarMold(local, mold, rng, degradation);
+            }
+
+            BuildPanels(key, centerWorld, minX, minZ, degradation, rng, data, panelFrame, panelOn, panelDead);
+            BuildMoisture(key, centerWorld, minX, minZ, degradation, rng, data, stain, puddle, debris);
+
+            CreatePart(data, floor, _assets.Carpet, "Floor", false, true, true);
+            CreatePart(data, ceil, _assets.Ceiling, "Ceiling", false, true, false);
+            CreatePart(data, wall, _assets.Wallpaper, "Walls", true, true, true);
+            CreatePart(data, trim, _assets.Trim, "Baseboards", false, true, false);
+            CreatePart(data, panelFrame, _assets.PanelFrame, "PanelFrames", false, true, false);
+            CreatePart(data, panelOn, _assets.PanelOn, "PanelDiffusersOn", false, false, false);
+            CreatePart(data, panelDead, _assets.PanelDead, "PanelDiffusersDead", false, false, false);
+            CreatePart(data, mold, _assets.Mold, "Mold", false, false, false);
+            CreatePart(data, stain, _assets.Stain, "Stains", false, false, false);
+            CreatePart(data, puddle, _assets.Puddle, "Puddles", false, false, false);
+            CreatePart(data, debris, _assets.Ceiling, "Debris", true, true, false);
+
+            _chunks[key] = data;
+            PanelsVersion++;
+        }
+
+        private void BuildPanels(Vector2Int key, Vector3 centerWorld, float minX, float minZ, float degradation,
+            System.Random rng, ChunkData data, MeshBuilder frames, MeshBuilder onMesh, MeshBuilder deadMesh)
+        {
+            float deadP = Mathf.Lerp(0.03f, 0.50f, degradation);
+            float flickerP = Mathf.Lerp(0.10f, 0.36f, degradation);
+            if (deadP + flickerP > 0.88f) flickerP = 0.88f - deadP;
+
+            for (int ix = 0; ix < 4; ix++)
+            for (int iz = 0; iz < 4; iz++)
+            {
+                float worldX = minX + 1.5f + ix * SubCell;
+                float worldZ = minZ + 1.5f + iz * SubCell;
+                Vector3 local = new Vector3(worldX - centerWorld.x, 0f, worldZ - centerWorld.z);
+                bool longX = ((ix + iz) & 1) == 0;
+                Vector3 frameSize = longX ? new Vector3(1.28f, 0.055f, 0.68f) : new Vector3(0.68f, 0.055f, 1.28f);
+                Vector3 diffuserSize = longX ? new Vector3(1.14f, 0.028f, 0.54f) : new Vector3(0.54f, 0.028f, 1.28f);
+
+                frames.AddBox(new Vector3(local.x, CeilingHeight - 0.035f, local.z), frameSize, 1f);
+
+                double roll = rng.NextDouble();
+                PanelState state = roll < deadP ? PanelState.Dead : roll < deadP + flickerP ? PanelState.Flicker : PanelState.Stable;
+                int seed = unchecked((int)HashCoords(key.x * 4 + ix, key.y * 4 + iz, WorldSeed ^ 0x51AB));
+                var record = new PanelRecord
+                {
+                    Position = new Vector3(worldX, CeilingHeight - 0.16f, worldZ),
+                    ChunkKey = key,
+                    State = state,
+                    Seed = seed,
+                    Phase = (float)rng.NextDouble(),
+                    BaseIntensity = state == PanelState.Dead ? 0f : Mathf.Lerp(1.05f, 0.32f, degradation)
+                };
+                _panels.Add(record);
+
+                Vector3 diffuserCenter = new Vector3(local.x, CeilingHeight - 0.09f, local.z);
+                if (state == PanelState.Stable)
+                {
+                    onMesh.AddBox(diffuserCenter, diffuserSize, 1f);
+                }
+                else if (state == PanelState.Dead)
+                {
+                    deadMesh.AddBox(diffuserCenter, diffuserSize, 1f);
+                }
+                else
+                {
+                    var mat = new Material(_assets.PanelOn);
+                    data.ClonedMaterials.Add(mat);
+                    var flicker = new FlickerPanel { Material = mat, Seed = seed, Phase = record.Phase };
+                    data.FlickerPanels.Add(flicker);
+                    _flickerPanels.Add(flicker);
+
+                    var go = new GameObject("PanelFlicker");
+                    go.transform.SetParent(data.Root.transform, false);
+                    go.transform.localPosition = diffuserCenter;
+                    go.transform.localScale = diffuserSize;
+                    var filter = go.AddComponent<MeshFilter>();
+                    filter.sharedMesh = _unitBoxMesh;
+                    var renderer = go.AddComponent<MeshRenderer>();
+                    renderer.sharedMaterial = mat;
+                    renderer.shadowCastingMode = ShadowCastingMode.Off;
+                    renderer.receiveShadow = false;
                 }
             }
         }
 
-        private void BuildCell(Vector2Int key)
+        private void BuildMoisture(Vector2Int key, Vector3 centerWorld, float minX, float minZ, float degradation,
+            System.Random rng, ChunkData data, MeshBuilder stain, MeshBuilder puddle, MeshBuilder debris)
         {
-            float depth = Mathf.Clamp(Mathf.Max(Mathf.Abs(key.x), Mathf.Abs(key.z)) * CellSize / DepthScale, 0f, 1f);
-            Vector3 center = new Vector3(key.x * CellSize + CellSize / 2f, 0f, key.z * CellSize + CellSize / 2f);
-
-            var go = new GameObject($"Cell_{key.x}_{key.z}");
-            go.transform.SetParent(_root.transform);
-            go.transform.position = center;
-
-            Color wall = Color.Lerp(SurfaceColor, DeepSurfaceColor, depth);
-            Color floor = Color.Lerp(FloorColor, DeepFloorColor, depth);
-            Color ceil = Color.Lerp(CeilingColor, DeepCeilingColor, depth);
-
-            // Клонируем матerialы на клетку — иначе общий матerial перекрашивал бы все ячейки
-            var wallMat = new Material(_wallMat) { color = wall };
-            wallMat.SetFloat("_Metallic", 0f);
-            wallMat.SetFloat("_Smoothness", 0.7f);
-            var floorMat = new Material(_floorMat) { color = floor };
-            floorMat.SetFloat("_Metallic", 0f);
-            floorMat.SetFloat("_Smoothness", 0.5f);
-            var ceilMat = new Material(_ceilMat) { color = ceil };
-            ceilMat.SetFloat("_Metallic", 0f);
-            ceilMat.SetFloat("_Smoothness", 0.7f);
-            var doorMat = new Material(_doorMat) { color = Color.Lerp(new Color(0.4f, 0.35f, 0.2f), new Color(0.12f, 0.14f, 0.08f), depth) };
-            doorMat.SetFloat("_Metallic", 0f);
-            doorMat.SetFloat("_Smoothness", 0.5f);
-
-            // Пол и потолок
-            AddQuad(go, Vector3.zero, new Vector3(CellSize, 1f, CellSize), Vector3.up, floorMat, 0.05f);
-            AddQuad(go, new Vector3(0f, WallHeight, 0f), new Vector3(CellSize, 1f, CellSize), Vector3.down, ceilMat, 0.05f);
-
-            // Стены с дверными проёмами на всех 4 сторонах
-            float half = CellSize / 2f;
-            float seg = (CellSize - DoorWidth) / 2f;
-
-            // +X / -X стены (длина по Z)
-            AddWall(go, new Vector3(half, WallHeight / 2f, -half + seg / 2f + DoorWidth / 2f),
-                new Vector3(0.4f, WallHeight, seg), wallMat);
-            AddWall(go, new Vector3(half, WallHeight / 2f, half - seg / 2f - DoorWidth / 2f),
-                new Vector3(0.4f, WallHeight, seg), wallMat);
-            AddWall(go, new Vector3(-half, WallHeight / 2f, -half + seg / 2f + DoorWidth / 2f),
-                new Vector3(0.4f, WallHeight, seg), wallMat);
-            AddWall(go, new Vector3(-half, WallHeight / 2f, half - seg / 2f - DoorWidth / 2f),
-                new Vector3(0.4f, WallHeight, seg), wallMat);
-
-            // +Z / -Z стены (длина по X)
-            AddWall(go, new Vector3(-half + seg / 2f + DoorWidth / 2f, WallHeight / 2f, half),
-                new Vector3(seg, WallHeight, 0.4f), wallMat);
-            AddWall(go, new Vector3(half - seg / 2f - DoorWidth / 2f, WallHeight / 2f, half),
-                new Vector3(seg, WallHeight, 0.4f), wallMat);
-            AddWall(go, new Vector3(-half + seg / 2f + DoorWidth / 2f, WallHeight / 2f, -half),
-                new Vector3(seg, WallHeight, 0.4f), wallMat);
-            AddWall(go, new Vector3(half - seg / 2f - DoorWidth / 2f, WallHeight / 2f, -half),
-                new Vector3(seg, WallHeight, 0.4f), wallMat);
-
-            // Двери-заглушки (визуально закрытые проёмы в deeper зоне)
-            if (depth > 0.55f && UnityEngine.Random.value < 0.5f)
+            // Влажное прожатие ковра.
+            for (int i = 0; i < 3; i++)
             {
-                AddWall(go, new Vector3(0f, WallHeight / 2f, half),
-                    new Vector3(DoorWidth, WallHeight, 0.2f), doorMat);
+                if (rng.NextDouble() > 0.25f + degradation * 0.55f) continue;
+                float lx = (float)(rng.NextDouble() * 10.0 - 5.0);
+                float lz = (float)(rng.NextDouble() * 10.0 - 5.0);
+                float w = 1.2f + (float)rng.NextDouble() * 2.4f;
+                float h = 0.9f + (float)rng.NextDouble() * 1.8f;
+                stain.AddQuad(new Vector3(lx, 0.01f, lz), Vector3.right, Vector3.back, w, h, w, h);
             }
 
-            // Освещение: потолочная лампа, интенсивность по глубине, мигание
-            var lightGo = new GameObject("Lamp");
-            lightGo.transform.SetParent(go.transform);
-            lightGo.transform.position = new Vector3(0f, WallHeight - 0.2f, 0f);
-            var light = lightGo.AddComponent<Light>();
-            light.type = LightType.Point;
-            light.range = CellSize * 0.9f * QualityTier.LightRangeMultiplier;
-            light.intensity = Mathf.Lerp(2.2f, 0.45f, depth);
-            light.shadows = LightShadows.None;
-            lightGo.AddComponent<FlickerLight>().Init(light, Mathf.Lerp(QualityTier.FlickerBase, 0.8f, depth));
+            // Протечки: пятно на потолке — и лужа строго под ним.
+            int leaks = 0;
+            if (degradation > 0.2f && rng.NextDouble() < 0.35f + degradation * 0.65f) leaks++;
+            if (degradation > 0.52f && rng.NextDouble() < degradation * 0.6f) leaks++;
+            if (degradation > 0.78f && rng.NextDouble() < 0.45f) leaks++;
 
-            // Лужи (отражения) — влажный пол, плотность по качеству и глубине
-            if (UnityEngine.Random.value < QualityTier.PuddleDensity * (0.4f + depth))
+            for (int i = 0; i < leaks; i++)
             {
-                float ps = UnityEngine.Random.Range(2f, 5f);
-                var puddle = AddQuad(go,
-                    new Vector3(UnityEngine.Random.Range(-3f, 3f), 0.04f, UnityEngine.Random.Range(-3f, 3f)),
-                    new Vector3(ps, 1f, ps), Vector3.up, _puddleMat, 0.02f, true);
-                puddle.name = "Puddle";
+                int ix = rng.Next(4);
+                int iz = rng.Next(4);
+                float worldX = minX + 1.5f + ix * SubCell + (float)(rng.NextDouble() - 0.5) * 1.1;
+                float worldZ = minZ + 1.5f + iz * SubCell + (float)(rng.NextDouble() - 0.5) * 1.1;
+                Vector3 local = new Vector3(worldX - centerWorld.x, 0f, worldZ - centerWorld.z);
+
+                float stainSize = 1.15f + degradation * 1.5f + (float)rng.NextDouble() * 0.6f;
+                stain.AddQuad(new Vector3(local.x, CeilingHeight - 0.02f, local.z),
+                    Vector3.right, Vector3.forward, stainSize, stainSize * 0.82f, stainSize, stainSize * 0.82f);
+
+                float radius = 0.65f + degradation * 1.3f + (float)rng.NextDouble() * 0.55f;
+                var points = new List<Vector2>();
+                int sides = 11;
+                int seed = unchecked((int)HashCoords(key.x * 31 + i, key.y * 17 - i, WorldSeed ^ 0x33CD));
+                for (int s = 0; s < sides; s++)
+                {
+                    float a = s / (float)sides * Mathf.PI * 2f;
+                    float rr = radius * (0.72f + Hash01(seed + s * 131, seed - s * 17) * 0.5f);
+                    points.Add(new Vector2(Mathf.Cos(a) * rr, Mathf.Sin(a) * rr));
+                }
+                puddle.AddPolygonXZ(new Vector3(local.x, 0.015f, local.z), points, 1.4f,
+                    new Vector2(centerWorld.x, centerWorld.z));
+
+                var droplet = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                droplet.name = "Droplet";
+                droplet.transform.SetParent(data.Root.transform, false);
+                droplet.transform.localPosition = new Vector3(local.x, CeilingHeight - 0.12f, local.z);
+                droplet.transform.localScale = new Vector3(0.035f, 0.09f, 0.035f);
+                var col = droplet.GetComponent<Collider>();
+                if (col != null) col.enabled = false;
+                var rend = droplet.GetComponent<MeshRenderer>();
+                if (rend != null) rend.sharedMaterial = _assets.Puddle;
+
+                var record = new LeakRecord
+                {
+                    ChunkKey = key,
+                    FloorPosition = new Vector3(worldX, 0f, worldZ),
+                    LocalPosition = new Vector3(local.x, 0f, local.z),
+                    Radius = radius,
+                    Period = 1.5f + (float)rng.NextDouble() * 2.3f,
+                    PhaseOffset = (float)rng.NextDouble() * 10f,
+                    PreviousPhase = 0f,
+                    Droplet = droplet
+                };
+                data.Leaks.Add(record);
+                _leaks.Add(record);
             }
 
-            // Отражение для луж и металлических поверхностей (ультра/высокие)
-            if (QualityTier.ReflectionsEnabled)
+            // Упавшая плитка с потолка глубже в уровень.
+            if (degradation > 0.42f && rng.NextDouble() < (degradation - 0.35f) * 1.7f)
             {
-                var probe = go.AddComponent<ReflectionProbe>();
-                probe.size = CellSize;
-                probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
-                probe.mode = ReflectionProbeMode.Realtime;
-                _probes[key] = probe;
+                float lx = (float)(rng.NextDouble() * 9.0 - 4.5);
+                float lz = (float)(rng.NextDouble() * 9.0 - 4.5);
+                debris.AddBox(new Vector3(lx, 0.025f, lz), new Vector3(0.58f, 0.05f, 0.58f), 1.2f);
             }
-
-            // Аккумуляторы — разбросаны по клетке, чтобы было что находить
-            if (UnityEngine.Random.value < 0.18f)
-            {
-                var bat = new GameObject("Battery");
-                bat.transform.SetParent(go.transform);
-                bat.transform.localPosition = new Vector3(
-                    UnityEngine.Random.Range(-3.5f, 3.5f), 0.8f,
-                    UnityEngine.Random.Range(-3.5f, 3.5f));
-                var batCollider = bat.AddComponent<BoxCollider>();
-                batCollider.size = new Vector3(1.4f, 1.4f, 1.4f);
-                batCollider.isTrigger = true;
-                var batComp = bat.AddComponent<BatteryPickup>();
-                batComp.RefillAmount = UnityEngine.Random.Range(35f, 60f);
-                var batLight = bat.AddComponent<Light>();
-                batLight.type = LightType.Point;
-                batLight.range = 5f;
-                batLight.intensity = 1.2f;
-                batLight.color = new Color(0.7f, 0.85f, 0.4f);
-                var rend = bat.AddComponent<MeshRenderer>();
-                rend.material = new Material(Shader.Find("Universal Render Pipeline/Lit")) { color = new Color(0.5f, 0.6f, 0.2f) };
-            }
-
-            _cells[key] = go;
-            _active.Add(key);
         }
 
-        private GameObject AddQuad(GameObject parent, Vector3 localPos, Vector3 size, Vector3 up, Material mat, float y, bool noCollider = false)
+        private void AddWallMold(WallSegment segment, MeshBuilder mold, System.Random rng, float degradation, Vector3 chunkCenter)
         {
-            var go = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            go.name = "Quad";
-            go.transform.SetParent(parent.transform);
-            go.transform.localPosition = localPos;
-            go.transform.localScale = new Vector3(size.x, size.y, size.z);
-            go.transform.rotation = Quaternion.FromToRotation(Vector3.forward, up);
-            var r = go.GetComponent<Renderer>();
-            r.material = mat;
-            if (noCollider) go.GetComponent<Collider>().enabled = false;
+            if (rng.NextDouble() > 0.12f + degradation * 0.55f) return;
+            bool positiveSide = rng.NextDouble() < 0.5;
+            float width = 0.9f + (float)rng.NextDouble() * 1.5f;
+            float height = 0.55f + (float)rng.NextDouble() * 1.15f;
+            float centerY = 0.32f + height * 0.5f + (float)rng.NextDouble() * 0.75f;
+            Vector3 c = segment.CenterWorld - chunkCenter;
+
+            if (segment.Horizontal)
+            {
+                float faceZ = c.z + (positiveSide ? 0.105f : -0.105f);
+                mold.AddQuad(new Vector3(c.x, centerY, faceZ), positiveSide ? Vector3.right : Vector3.left,
+                    Vector3.up, width, height, width, height);
+            }
+            else
+            {
+                float faceX = c.x + (positiveSide ? 0.112f : -0.112f);
+                mold.AddQuad(new Vector3(faceX, centerY, c.z), positiveSide ? Vector3.back : Vector3.forward,
+                    Vector3.up, width, height, width, height);
+            }
+        }
+
+        private void AddPillarMold(Vector3 localCenter, MeshBuilder mold, System.Random rng, float degradation)
+        {
+            if (rng.NextDouble() > 0.08f + degradation * 0.38f) return;
+            int face = rng.Next(4);
+            float width = 0.28f + (float)rng.NextDouble() * 0.16f;
+            float height = 0.7f + (float)rng.NextDouble() * 1.3f;
+            float centerY = 0.3f + height * 0.5f + (float)rng.NextDouble() * 0.6f;
+            const float off = 0.255f;
+            switch (face)
+            {
+                case 0:
+                    mold.AddQuad(new Vector3(localCenter.x, centerY, localCenter.z + off), Vector3.right, Vector3.up, width, height, width, height);
+                    break;
+                case 1:
+                    mold.AddQuad(new Vector3(localCenter.x, centerY, localCenter.z - off), Vector3.left, Vector3.up, width, height, width, height);
+                    break;
+                case 2:
+                    mold.AddQuad(new Vector3(localCenter.x + off, centerY, localCenter.z), Vector3.back, Vector3.up, width, height, width, height);
+                    break;
+                default:
+                    mold.AddQuad(new Vector3(localCenter.x - off, centerY, localCenter.z), Vector3.forward, Vector3.up, width, height, width, height);
+                    break;
+            }
+        }
+
+        private GameObject CreatePart(ChunkData data, MeshBuilder builder, Material material, string name,
+            bool castShadow, bool receiveShadow, bool collider)
+        {
+            if (builder.VertexCount == 0 || material == null) return null;
+            Mesh mesh = builder.Build(name);
+            data.Meshes.Add(mesh);
+            var go = new GameObject(name);
+            go.transform.SetParent(data.Root.transform, false);
+            var filter = go.AddComponent<MeshFilter>();
+            filter.sharedMesh = mesh;
+            var renderer = go.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = material;
+            renderer.shadowCastingMode = castShadow ? ShadowCastingMode.On : ShadowCastingMode.Off;
+            renderer.receiveShadow = receiveShadow;
+            if (collider)
+            {
+                var mc = go.AddComponent<MeshCollider>();
+                mc.sharedMesh = mesh;
+            }
             return go;
         }
 
-        private void AddWall(GameObject parent, Vector3 localPos, Vector3 size, Material mat)
+        private void UpdateFlickerMaterials()
         {
-            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            go.name = "Wall";
-            go.transform.SetParent(parent.transform);
-            go.transform.localPosition = localPos;
-            go.transform.localScale = size;
-            var r = go.GetComponent<Renderer>();
-            r.material = mat;
+            for (int i = 0; i < _flickerPanels.Count; i++)
+            {
+                FlickerPanel f = _flickerPanels[i];
+                if (f.Material == null) continue;
+                float v = FlickerCurve.Evaluate(f.Seed, f.Phase, Time.time);
+                f.Material.SetColor("_EmissionColor",
+                    new Color(_flickerEmission.r * v, _flickerEmission.g * v, _flickerEmission.b * v, 1f));
+            }
+        }
+
+        private void UpdateDroplets()
+        {
+            if (_player == null) return;
+            for (int i = 0; i < _leaks.Count; i++)
+            {
+                LeakRecord leak = _leaks[i];
+                if (leak.Droplet == null) continue;
+                float phase01 = Mathf.Repeat(Time.time + leak.PhaseOffset, leak.Period) / leak.Period;
+                Vector3 local = leak.LocalPosition;
+                Transform t = leak.Droplet.transform;
+
+                if (phase01 < 0.55f)
+                {
+                    float grow = 0.55f + 0.45f * (phase01 / 0.55f);
+                    t.localPosition = new Vector3(local.x, CeilingHeight - 0.12f, local.z);
+                    t.localScale = new Vector3(0.035f * grow, 0.08f * grow, 0.035f * grow);
+                }
+                else if (phase01 < 0.73f)
+                {
+                    float fall = (phase01 - 0.55f) / 0.18f;
+                    float y = Mathf.Lerp(CeilingHeight - 0.12f, 0.04f, fall * fall);
+                    t.localPosition = new Vector3(local.x, y, local.z);
+                    t.localScale = new Vector3(0.03f, 0.13f, 0.03f);
+                }
+                else
+                {
+                    t.localPosition = new Vector3(local.x, -10f, local.z);
+                }
+
+                if (leak.PreviousPhase < 0.73f && phase01 >= 0.73f)
+                {
+                    float dist = Vector3.Distance(_player.position, leak.FloorPosition);
+                    if (dist < 38f)
+                    {
+                        float vol = Mathf.Clamp01(1f - dist / 38f) * 0.85f + 0.08f;
+                        AudioManager.Instance?.PlayDripAt(leak.FloorPosition, vol);
+                    }
+                }
+                leak.PreviousPhase = phase01;
+            }
+        }
+
+        private void EnsureReflectionProbe()
+        {
+            if (_probe != null || _player == null) return;
+            var go = new GameObject("Level0ReflectionProbe");
+            go.transform.SetParent(_player, false);
+            go.transform.localPosition = new Vector3(0f, 1.5f, 0f);
+            _probe = go.AddComponent<ReflectionProbe>();
+            _probe.size = Vector3.one * 26f;
+            _probe.nearClipPlane = 0.1f;
+            _probe.farClipPlane = 70f;
+            _probe.boxProjection = true;
+            _probe.blendDistance = 5f;
+            _probe.intensity = 1f;
+            _probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
+            _probe.mode = ReflectionProbeMode.Realtime;
+        }
+
+        private void RefreshReflectionProbe()
+        {
+            bool enabled = QualityTier.ReflectionProbesEnabled;
+            if (_probe != null)
+            {
+                _probe.enabled = enabled;
+                if (enabled) _probe.RenderProbe();
+            }
+            if (_assets != null) _assets.SetReflectionIntensity(enabled ? 1.3f : 0.14f);
+        }
+
+        private void UpdateReflectionProbe()
+        {
+            if (_probe == null || !QualityTier.ReflectionProbesEnabled || !_probe.enabled) return;
+            _probeTimer -= Time.deltaTime;
+            if (_probeTimer <= 0f)
+            {
+                _probeTimer = QualityTier.ReflectionRefreshSeconds;
+                _probe.RenderProbe();
+            }
+        }
+
+        private static float HorizontalDistance(Vector3 a, Vector3 b)
+        {
+            float dx = a.x - b.x;
+            float dz = a.z - b.z;
+            return Mathf.Sqrt(dx * dx + dz * dz);
+        }
+
+        private static uint HashCoords(int x, int z, int seed)
+        {
+            unchecked
+            {
+                uint h = (uint)seed;
+                h ^= (uint)x * 374761393u;
+                h ^= (uint)z * 668265263u;
+                h = (h ^ (h >> 13)) * 1274126177u;
+                h ^= h >> 16;
+                return h;
+            }
+        }
+
+        private static float Hash01(int a, int b)
+        {
+            return (HashCoords(a, b, 974711) & 0xFFFFFFu) * (1f / 16777216f);
         }
     }
 }

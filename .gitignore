@@ -1,12 +1,28 @@
+# Unity generated folders
 /[Ll]ibrary/
 /[Tt]emp/
-/[Oo]bj/
+/[Obj]/
 /[Bb]uild/
 /[Bb]uilds/
-/[Ll]oggs/
-/[Uu]nity*/
-/TextEditor*
-*.tmp
+/[Ll]ogs/
+/[Uu]serSettings/
 *.log
-*.zip
+*.tmp
+
+# Visual Studio / Rider
 .vs/
+.idea/
+*.csproj
+*.sln
+*.suo
+*.user
+*.userprefs
+
+# OS / misc
+*.zip
+*.7z
+*.rar
+.DS_Store
+Thumbs.db
+sysinfo.txt
+ExportedObj/
