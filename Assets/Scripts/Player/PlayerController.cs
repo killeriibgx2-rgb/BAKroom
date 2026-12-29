@@ -1,6 +1,7 @@
 using System;
 using UnityEngine;
 using BAKroom.Audio;
+using BAKroom.Core;
 
 namespace BAKroom.Player
 {
@@ -102,8 +103,9 @@ namespace BAKroom.Player
             float dt = Mathf.Max(0.0001f, Time.deltaTime);
             float prevHeadYaw = _headYaw;
 
-            float mouseX = Input.GetAxisRaw("Mouse X") * MouseSensitivity;
-            float mouseY = Input.GetAxisRaw("Mouse Y") * MouseSensitivity;
+            Vector2 lookDelta = GameInput.LookDelta();
+            float mouseX = lookDelta.x * MouseSensitivity;
+            float mouseY = lookDelta.y * MouseSensitivity;
             _targetYaw += mouseX;
             _pitch = Mathf.Clamp(_pitch - mouseY, -85f, 85f);
 
@@ -115,10 +117,11 @@ namespace BAKroom.Player
 
             float yawVelocity = Mathf.DeltaAngle(prevHeadYaw, _headYaw) / dt;
 
-            float inputX = Input.GetAxisRaw("Horizontal");
-            float inputZ = Input.GetAxisRaw("Vertical");
-            bool crouchHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.C);
-            bool sprintHeld = Input.GetKey(KeyCode.LeftShift);
+            Vector2 moveAxis = GameInput.MoveAxis();
+            float inputX = moveAxis.x;
+            float inputZ = moveAxis.y;
+            bool crouchHeld = GameInput.CrouchHeld();
+            bool sprintHeld = GameInput.SprintHeld();
 
             float crouchTarget = crouchHeld && !GhostMode ? 1f : 0f;
             _crouchAmount = Mathf.Lerp(_crouchAmount, crouchTarget, 1f - Mathf.Exp(-12f * dt));
@@ -154,8 +157,8 @@ namespace BAKroom.Player
                 Vector3 flyForward = lookRot * Vector3.forward;
                 Vector3 flyRight = Quaternion.Euler(0f, _headYaw, 0f) * Vector3.right;
                 Vector3 flyVel = (flyForward * inputZ + flyRight * inputX) * speed;
-                if (Input.GetKey(KeyCode.Space)) flyVel.y += speed * 0.7f;
-                if (Input.GetKey(KeyCode.LeftControl)) flyVel.y -= speed * 0.7f;
+                if (GameInput.JumpHeld()) flyVel.y += speed * 0.7f;
+                if (GameInput.DownHeld()) flyVel.y -= speed * 0.7f;
                 _horizontalVelocity = Vector3.Lerp(_horizontalVelocity, flyVel, 1f - Mathf.Exp(-8f * dt));
                 transform.position += _horizontalVelocity * dt;
             }
@@ -164,7 +167,7 @@ namespace BAKroom.Player
                 if (_cc.isGrounded)
                 {
                     if (_velocityY < 0f) _velocityY = -2f;
-                    if (Input.GetKeyDown(KeyCode.Space)) _velocityY = JumpSpeed;
+                    if (GameInput.JumpPressed()) _velocityY = JumpSpeed;
                 }
                 _velocityY += Gravity * dt;
                 Vector3 velocity = _horizontalVelocity;
