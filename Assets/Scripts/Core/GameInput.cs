@@ -56,7 +56,7 @@ namespace BAKroom.Core
         {
 #if ENABLE_INPUT_SYSTEM
             Keyboard kb = Keyboard.current;
-            return kb != null && (kb.leftControlKey.isPressed || kb.cKey.isPressed);
+            return kb != null && (kb.leftCtrlKey.isPressed || kb.cKey.isPressed);
 #else
             return Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.C);
 #endif
@@ -96,7 +96,7 @@ namespace BAKroom.Core
         {
 #if ENABLE_INPUT_SYSTEM
             Keyboard kb = Keyboard.current;
-            return kb != null && kb.leftControlKey.isPressed;
+            return kb != null && kb.leftCtrlKey.isPressed;
 #else
             return Input.GetKey(KeyCode.LeftControl);
 #endif
