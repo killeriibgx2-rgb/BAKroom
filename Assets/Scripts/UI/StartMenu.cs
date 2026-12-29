@@ -52,7 +52,7 @@ namespace BAKroom.UI
         public void Init(GameManager game)
         {
             _game = game;
-            if (_wired || game == null) return;
+            if (_wired || game == null || _tierButtons == null) return;
             _wired = true;
 
             for (int i = 0; i < _tierButtons.Length; i++)
@@ -185,10 +185,25 @@ namespace BAKroom.UI
             return txt;
         }
 
+        private static Font _builtinFont;
+        private static bool _builtinFontResolved;
+
         private static void ApplyFont(Text txt)
         {
-            var font = Resources.GetBuiltinResource<Font>("Arial.ttf");
-            if (font != null) txt.font = font;
+            if (txt == null) return;
+            if (!_builtinFontResolved)
+            {
+                _builtinFontResolved = true;
+                // Unity 6 переименовал встроенный шрифт: запрос "Arial.ttf"
+                // выбрасывает ArgumentException и убивал сборку меню.
+                // Актуальное имя — LegacyRuntime.ttf; Arial оставлен запасным.
+                try { _builtinFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"); } catch { }
+                if (_builtinFont == null)
+                {
+                    try { _builtinFont = Resources.GetBuiltinResource<Font>("Arial.ttf"); } catch { }
+                }
+            }
+            if (_builtinFont != null) txt.font = _builtinFont;
         }
 
         private static RectTransform CreateRect(Transform parent, string name, Vector2 anchorMin, Vector2 anchorMax,
