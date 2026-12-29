@@ -33,12 +33,12 @@ namespace BAKroom
 
         private void Start()
         {
-            if (Player == null) Player = FindFirstObjectByType<PlayerController>();
-            if (Level == null) Level = FindFirstObjectByType<LevelGenerator>();
-            if (Lighting == null) Lighting = FindFirstObjectByType<Level0LightingRig>();
-            if (Audio == null) Audio = FindFirstObjectByType<AudioManager>();
-            if (Menu == null) Menu = FindFirstObjectByType<StartMenu>();
-            if (Admin == null) Admin = FindFirstObjectByType<AdminPanel>();
+            if (Player == null) Player = FindAnyObjectByType<PlayerController>();
+            if (Level == null) Level = FindAnyObjectByType<LevelGenerator>();
+            if (Lighting == null) Lighting = FindAnyObjectByType<Level0LightingRig>();
+            if (Audio == null) Audio = FindAnyObjectByType<AudioManager>();
+            if (Menu == null) Menu = FindAnyObjectByType<StartMenu>();
+            if (Admin == null) Admin = FindAnyObjectByType<AdminPanel>();
 
             if (Menu != null) Menu.Init(this);
             if (Admin != null) Admin.Init(this);

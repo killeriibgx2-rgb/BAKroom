@@ -65,7 +65,16 @@ namespace BAKroom.Editor
                 {
                     AssetDatabase.CreateFolder("Assets", "Settings");
                 }
-                asset = UniversalRenderPipelineAsset.Create();
+
+                // Рендерер должен быть настоящим ассетом на диске (Assets/UniversalRenderer.asset),
+                // иначе после перезапуска Unity теряет Default Renderer у этого URP-ассета.
+                UniversalRendererData existingRenderer =
+                    AssetDatabase.LoadAssetAtPath<UniversalRendererData>("Assets/UniversalRenderer.asset");
+                asset = existingRenderer != null
+                    ? UniversalRenderPipelineAsset.Create(existingRenderer)
+                    : UniversalRenderPipelineAsset.Create();
+                if (existingRenderer == null) asset.LoadBuiltinRendererData();
+
                 asset.name = "URPAsset";
                 asset.supportsHDR = true;
                 asset.renderScale = 1f;

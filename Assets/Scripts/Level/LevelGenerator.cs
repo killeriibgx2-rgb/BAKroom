@@ -372,7 +372,7 @@ namespace BAKroom.Level
                 Vector3 local = new Vector3(worldX - centerWorld.x, 0f, worldZ - centerWorld.z);
                 bool longX = ((ix + iz) & 1) == 0;
                 Vector3 frameSize = longX ? new Vector3(1.28f, 0.055f, 0.68f) : new Vector3(0.68f, 0.055f, 1.28f);
-                Vector3 diffuserSize = longX ? new Vector3(1.14f, 0.028f, 0.54f) : new Vector3(0.54f, 0.028f, 1.28f);
+                Vector3 diffuserSize = longX ? new Vector3(1.14f, 0.028f, 0.54f) : new Vector3(0.54f, 0.028f, 1.14f);
 
                 frames.AddBox(new Vector3(local.x, CeilingHeight - 0.035f, local.z), frameSize, 1f);
 
