@@ -144,7 +144,7 @@ namespace BAKroom.Core
                 urp.maxAdditionalLightsCount = MaxAdditionalLightsPerObject;
             }
 
-            QualitySettings.shadows = Current == Tier.Card ? UnityEngine.ShadowQuality.None : UnityEngine.ShadowQuality.All;
+            QualitySettings.shadows = Current == Tier.Card ? UnityEngine.ShadowQuality.Disable : UnityEngine.ShadowQuality.All;
             QualitySettings.shadowDistance = ShadowDistance;
             QualitySettings.shadowResolution = Current <= Tier.High ? UnityEngine.ShadowResolution.High
                 : Current == Tier.Medium ? UnityEngine.ShadowResolution.Medium : UnityEngine.ShadowResolution.Low;
