@@ -78,7 +78,7 @@ namespace BAKroom.Level
                 go.transform.SetParent(transform, false);
                 var light = go.AddComponent<Light>();
                 light.type = LightType.Spot;
-                light.renderMode = LightRenderMode.PerPixel;
+                light.renderMode = LightRenderMode.ForcePixel;
                 light.spotAngle = 84f;
                 light.innerSpotAngle = 50f;
                 light.color = _lightColor;

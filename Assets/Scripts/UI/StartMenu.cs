@@ -45,7 +45,7 @@ namespace BAKroom.UI
 
         private void Start()
         {
-            if (_game == null) _game = FindFirstObjectByType<GameManager>();
+            if (_game == null) _game = FindAnyObjectByType<GameManager>();
             Init(_game);
         }
 
