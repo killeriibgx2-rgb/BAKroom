@@ -92,7 +92,7 @@ namespace BAKroom
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.Escape))
+            if (GameInput.EscapePressed())
             {
                 if (Admin != null && Admin.IsOpen) Admin.Close();
                 else if (IsPlaying) OpenPause();

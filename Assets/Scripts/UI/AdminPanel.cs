@@ -52,7 +52,7 @@ namespace BAKroom.UI
                 _fpsTimer = 0f;
             }
 
-            if (Input.GetKeyDown(KeyCode.F1)) SetOpen(!IsOpen);
+            if (GameInput.F1Pressed()) SetOpen(!IsOpen);
         }
 
         private void OnGUI()
