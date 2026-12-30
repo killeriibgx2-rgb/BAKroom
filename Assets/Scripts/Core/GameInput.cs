@@ -112,13 +112,46 @@ namespace BAKroom.Core
 #endif
         }
 
-        public static bool F1Pressed()
+        public static bool MouseClicked()
+        {
+#if ENABLE_INPUT_SYSTEM
+            Mouse mouse = Mouse.current;
+            return mouse != null && mouse.leftButton.wasPressedThisFrame;
+#else
+            return Input.GetMouseButtonDown(0);
+#endif
+        }
+
+        /// <summary>F1 — следующий графический пресет (тестовый хоткей до полноценного меню настроек).</summary>
+        public static bool QualityCyclePressed()
         {
 #if ENABLE_INPUT_SYSTEM
             Keyboard kb = Keyboard.current;
             return kb != null && kb.f1Key.wasPressedThisFrame;
 #else
             return Input.GetKeyDown(KeyCode.F1);
+#endif
+        }
+
+        /// <summary>F8 — режим призрака/полёта для отладки генерации.</summary>
+        public static bool GhostTogglePressed()
+        {
+#if ENABLE_INPUT_SYSTEM
+            Keyboard kb = Keyboard.current;
+            return kb != null && kb.f8Key.wasPressedThisFrame;
+#else
+            return Input.GetKeyDown(KeyCode.F8);
+#endif
+        }
+
+        /// <summary>R — вернуться в точку спауна.</summary>
+        public static bool ResetPressed()
+        {
+#if ENABLE_INPUT_SYSTEM
+            Keyboard kb = Keyboard.current;
+            return kb != null && kb.rKey.wasPressedThisFrame;
+#else
+            return Input.GetKeyDown(KeyCode.R);
 #endif
         }
     }

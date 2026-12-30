@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -10,7 +11,10 @@ using BAKroom.Core;
 namespace BAKroom.Editor
 {
     /// <summary>
-    /// При открытии проекта гарантирует URP-ассет и сцену Level 0.
+    /// При открытии проекта гарантирует URP-ассет, сцену Level 0, настройки импорта
+    /// текстур (Repeat/Trilinear; NormalGL — как Normal Map) и шейдер URP Lit
+    /// в Always Included (материалы создаются в рантайме через Shader.Find —
+    /// без этого билдер мог бы вырезать шейдер из плеера).
     /// Сама сцена намеренно пустая: весь рантайм собирает Level0Bootstrap в Play.
     /// </summary>
     [InitializeOnLoad]
@@ -18,6 +22,7 @@ namespace BAKroom.Editor
     {
         private const string ScenePath = "Assets/Scenes/Level0.unity";
         private const string UrpAssetPath = "Assets/Settings/URPAsset.asset";
+        private const string TexturesFolder = "Assets/Resources/Textures";
 
         static BootstrapLevel0()
         {
@@ -30,9 +35,17 @@ namespace BAKroom.Editor
             EnsureScene(true);
         }
 
+        [MenuItem("BAKroom/Настроить текстуры Level 0")]
+        public static void ConfigureTexturesMenu()
+        {
+            ConfigureTextureImports();
+        }
+
         private static void EnsureScene(bool force)
         {
             EnsureUrpAsset();
+            EnsureLitShaderIncluded();
+            ConfigureTextureImports();
 
             if (!force && File.Exists(ScenePath))
             {
@@ -84,6 +97,62 @@ namespace BAKroom.Editor
             }
 
             GraphicsSettings.defaultRenderPipeline = asset;
+        }
+
+        private static void EnsureLitShaderIncluded()
+        {
+            Shader lit = Shader.Find("Universal Render Pipeline/Lit");
+            if (lit == null) return;
+
+            var shaders = new List<Shader>(GraphicsSettings.alwaysIncludedShaders ?? new Shader[0]);
+            if (!shaders.Contains(lit))
+            {
+                shaders.Add(lit);
+                GraphicsSettings.alwaysIncludedShaders = shaders.ToArray();
+                AssetDatabase.SaveAssets();
+                Debug.Log("[BAKroom] URP Lit добавлен в Always Included Shaders.");
+            }
+        }
+
+        /// <summary>
+        /// Текстуры ambientCG приходят как Color + NormalGL JPG. Цвет — sRGB Default,
+        /// нормали — Normal Map, обе группы: Wrap=Repeat (бесшовный тайлинг по миру),
+        /// Trilinear, анизотропия 8 (дальше её режет графический пресет в рантайме).
+        /// </summary>
+        private static void ConfigureTextureImports()
+        {
+            if (!AssetDatabase.IsValidFolder(TexturesFolder)) return;
+
+            string[] guids = AssetDatabase.FindAssets("t:Texture2D", new[] { TexturesFolder });
+            bool anyChanged = false;
+            for (int i = 0; i < guids.Length; i++)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
+                var importer = AssetImporter.GetAtPath(path) as TextureImporter;
+                if (importer == null) continue;
+
+                bool isNormal = path.Contains("NormalGL") || path.Contains("NormalDX");
+                TextureImporterType wantedType = isNormal ? TextureImporterType.NormalMap : TextureImporterType.Default;
+                bool changed = false;
+
+                if (importer.textureType != wantedType) { importer.textureType = wantedType; changed = true; }
+                if (importer.wrapMode != TextureWrapMode.Repeat) { importer.wrapMode = TextureWrapMode.Repeat; changed = true; }
+                if (importer.filterMode != FilterMode.Trilinear) { importer.filterMode = FilterMode.Trilinear; changed = true; }
+                if (importer.sRGBTexture != !isNormal) { importer.sRGBTexture = !isNormal; changed = true; }
+                if (importer.anisoLevel != 8) { importer.anisoLevel = 8; changed = true; }
+                if (importer.textureCompression != TextureImporterCompression.Compressed)
+                {
+                    importer.textureCompression = TextureImporterCompression.Compressed;
+                    changed = true;
+                }
+
+                if (changed)
+                {
+                    anyChanged = true;
+                    importer.SaveAndReimport();
+                }
+            }
+            if (anyChanged) Debug.Log("[BAKroom] Импорт текстур Level 0 настроен (Repeat/Trilinear/Normal Map).");
         }
     }
 }
