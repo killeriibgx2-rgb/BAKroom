@@ -61,6 +61,8 @@ namespace BAKroom.Core
 
         private void Update()
         {
+            if (GameInput.FullscreenTogglePressed()) ToggleFullscreen();
+
             bool locked = Cursor.lockState == CursorLockMode.Locked;
 
             if (GameInput.EscapePressed() && locked) UnlockCursor();
@@ -102,6 +104,28 @@ namespace BAKroom.Core
                 };
             }
             if (_lighting != null) _lighting.RefreshNow();
+        }
+
+        /// <summary>
+        /// Полный экран для собранной игры (F11 / Alt+Enter), безрамочный FullScreenWindow.
+        /// В редакторе Screen.SetResolution ничего не делает — там фуллскрин делается
+        /// максимизацией окна Game View (клавиша F при фокусе на Game, окно редактора на весь экран).
+        /// </summary>
+        private void ToggleFullscreen()
+        {
+            if (Application.isEditor) return;
+            _isFullscreen = !_isFullscreen;
+            if (_isFullscreen)
+            {
+                _windowedSize = new Vector2Int(Screen.width, Screen.height);
+                Screen.SetResolution(Display.main.systemWidth, Display.main.systemHeight,
+                    FullScreenMode.FullScreenWindow);
+            }
+            else
+            {
+                var size = _windowedSize.x > 0 ? _windowedSize : new Vector2Int(1280, 720);
+                Screen.SetResolution(size.x, size.y, FullScreenMode.Windowed);
+            }
         }
 
         private void LockCursor()
