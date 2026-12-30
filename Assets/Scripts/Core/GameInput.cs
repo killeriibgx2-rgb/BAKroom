@@ -133,6 +133,22 @@ namespace BAKroom.Core
 #endif
         }
 
+        /// <summary>F11 или Alt+Enter — переключить полный экран (в собранной игре; в редакторе Screen.* не работает).</summary>
+        public static bool FullscreenTogglePressed()
+        {
+#if ENABLE_INPUT_SYSTEM
+            Keyboard kb = Keyboard.current;
+            if (kb == null) return false;
+            if (kb.f11Key.wasPressedThisFrame) return true;
+            bool alt = kb.leftAltKey.isPressed || kb.rightAltKey.isPressed;
+            return alt && kb.enterKey.wasPressedThisFrame;
+#else
+            if (Input.GetKeyDown(KeyCode.F11)) return true;
+            bool altLegacy = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+            return altLegacy && Input.GetKeyDown(KeyCode.Return);
+#endif
+        }
+
         /// <summary>F8 — режим призрака/полёта для отладки генерации.</summary>
         public static bool GhostTogglePressed()
         {
