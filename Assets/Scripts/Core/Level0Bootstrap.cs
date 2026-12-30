@@ -22,6 +22,9 @@ namespace BAKroom.Core
         private static readonly Vector3 SpawnPoint = new Vector3(1.5f, 0.02f, 1.5f);
         private const float SpawnYaw = 20f;
 
+        private bool _isFullscreen;
+        private Vector2Int _windowedSize;
+
         private PlayerController _player;
         private LevelGenerator _level;
         private Level0LightingRig _lighting;
@@ -261,7 +264,7 @@ namespace BAKroom.Core
             if (_player.GhostMode) b.AppendLine("РЕЖИМ ПРИЗРАКА (F8 — выключить)");
             b.Append("WASD — движение • Мышь — камера • Shift — спринт • Ctrl/C — присед • Пробел — прыжок");
             b.AppendLine();
-            b.Append("F1 — граф. пресет • F8 — полёт • R — к спауну • Esc — курсор");
+            b.Append("F1 — граф. пресет • F11 — полный экран • F8 — полёт • R — к спауну • Esc — курсор");
             _hudText.text = b.ToString();
         }
     }
