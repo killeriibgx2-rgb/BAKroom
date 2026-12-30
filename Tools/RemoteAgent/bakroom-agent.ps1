@@ -20,19 +20,46 @@ Win32 API через Add-Type). Зависимостей и прав админ�
   exec, read, write, list, processes, kill, clipboard, notify
 #>
 param(
-    [Parameter(Mandatory = $true)][string]$Relay,
-    [Parameter(Mandatory = $true)][string]$Token,
+    [string]$Relay = '',
+    [string]$Token = '',
     [Parameter(Mandatory = $true)][string]$ProjectRoot,
     [string]$AgentId = $env:COMPUTERNAME,
-    [double]$PollSeconds = 1.0
+    [double]$PollSeconds = 1.0,
+    [string]$ConfigFile = "C:\tools\bakroom-agent.config.json"
 )
 
 $ErrorActionPreference = 'Stop'
 $script:Version = '2.0'
-$script:Relay = $Relay.TrimEnd('/')
-$script:Headers = @{ 'X-BAKroom-Token' = $Token }
-$script:Root = [IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\')
+$script:ConfigFile = $ConfigFile
 $script:LogPath = Join-Path $env:TEMP 'bakroom-agent.log'
+
+function Get-Config {
+    # Перечитываем конфиг с каждой попыткой подключения, чтобы можно было
+    # обновить Relay/Token без перезапуска агента.
+    $cfg = [ordered]@{}
+    if (Test-Path -LiteralPath $script:ConfigFile) {
+        try {
+            $parsed = Get-Content -LiteralPath $script:ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($prop in $parsed.PSObject.Properties) { $cfg[$prop.Name] = $prop.Value }
+        } catch {
+            Write-Log "Не удалось прочитать конфиг: $($_.Exception.Message)"
+        }
+    }
+    if ($Relay)     { $cfg['Relay']     = $Relay }
+    if ($Token)     { $cfg['Token']     = $Token }
+    if ($ProjectRoot) { $cfg['ProjectRoot'] = $ProjectRoot }
+    $script:Relay = [string]$cfg['Relay'].TrimEnd('/')
+    $script:Token = [string]$cfg['Token']
+    $script:Headers = @{ 'X-BAKroom-Token' = $script:Token }
+    $script:Root = [IO.Path]::GetFullPath([string]$cfg['ProjectRoot']).TrimEnd('\')
+    return $true
+}
+
+Get-Config
+
+if (-not $script:Relay -or -not $script:Token) {
+    throw "Не заданы Relay/Token. Создай $script:ConfigFile или передай через аргументы."
+}
 
 if (-not (Test-Path -LiteralPath $script:Root -PathType Container)) {
     throw "ProjectRoot не найден: $($script:Root)"
@@ -746,15 +773,23 @@ function Execute-Command($Command) {
 }
 
 # --- подключение и главный цикл --------------------------------------------
-$hello = @{ agent_id = $AgentId; info = @{ start = (Get-Date).ToString('o'); pid = $PID; version = $script:Version } }
+# При каждой попытке перечитываем конфиг: если песочница/реле сменилось,
+# agent сам обновляет Relay/Token и подключается к новому адресу без перезапуска.
 $connected = $false
 $attempts = 0
 while (-not $connected) {
     $attempts++
+    Get-Config
+    if (-not $script:Relay -or -not $script:Token) {
+        Write-Log "В конфиге нет Relay/Token — ждем $script:ConfigFile"
+        Start-Sleep -Seconds 3
+        continue
+    }
     try {
+        $hello = @{ agent_id = $AgentId; info = @{ start = (Get-Date).ToString('o'); pid = $PID; version = $script:Version } }
         [void](Invoke-RelayPost '/agent/hello' $hello)
         $connected = $true
-        Write-Log "Подключено к реле как '$AgentId' (попытка $attempts). Computer Use готов."
+        Write-Log "Подключено к реле $script:Relay как '$AgentId' (попытка $attempts). Computer Use готов."
     } catch {
         Write-Log ("Нет связи с реле: " + $_.Exception.Message)
         if ($attempts % 10 -eq 0) { Start-Sleep -Seconds 5 } else { Start-Sleep -Seconds 3 }
@@ -784,7 +819,24 @@ try {
             }
         } catch {
             Write-Log ("Ошибка опроса: " + $_.Exception.Message)
-            Start-Sleep -Seconds 2
+            # Перечитаем конфиг и заново подключимся к реле: если песочница
+            # перезапустилась (или реле умерло), agent сам вернётся к новому адресу.
+            try {
+                Get-Config
+                $retryHello = @{ agent_id = $AgentId; info = @{ start = (Get-Date).ToString('o'); pid = $PID; version = $script:Version } }
+                while ($true) {
+                    try {
+                        [void](Invoke-RelayPost '/agent/hello' $retryHello)
+                        Write-Log "Повторное подключение к реле $script:Relay выполнено."
+                        break
+                    } catch {
+                        try { Get-Config } catch { }
+                        Start-Sleep -Seconds 3
+                    }
+                }
+            } catch {
+                Start-Sleep -Seconds 2
+            }
         }
         Start-Sleep -Milliseconds ([int]($PollSeconds * 1000))
     }

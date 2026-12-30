@@ -23,17 +23,50 @@
    `https://8765-XXXXXX.e2b.app` и токен (32 hex-символов). Токен сохраняется
    в `Tools/RemoteAgent/.relay_token` — после перезапуска песочницы он не меняется,
    подключение не ломается.
-2. На ПК открыть PowerShell в папке проекта и выполнить:
+2. На ПК создать конфигурационный файл `C:\tools\bakroom-agent.config.json`:
+
+```json
+{
+  "Relay": "https://8765-XXXXXX.e2b.app",
+  "Token": "ТОКЕН",
+  "ProjectRoot": "C:\\путь\\к\\BAKroom"
+}
+```
+
+3. Запустить агент:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Tools\RemoteAgent\bakroom-agent.ps1 `
+powershell -ExecutionPolicy Bypass -File C:\tools\bakroom-agent.ps1
+```
+
+   или передать параметры вручную:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\tools\bakroom-agent.ps1 `
   -Relay "https://8765-XXXXXX.e2b.app" `
   -Token "ТОКЕН" `
   -ProjectRoot "C:\путь\к\BAKroom"
 ```
 
-3. В окне появится `Подключено к реле... Computer Use готов.`
-   В браузере по адресу реле виден живой статус подключения.
+4. В окне появится `Подключено к реле... Computer Use готов.`
+
+## Что делать при смене песочницы
+
+Песочница может перезапуститься, и адрес реле изменится. **Агент не нужно
+перезапускать** — просто отредактирует `C:\tools\bakroom-agent.config.json`:
+
+```powershell
+@"
+{
+  "Relay": "https://НОВЫЙ-ПОРТ-НОВЫЙ.e2b.app",
+  "Token": "НОВЫЙ-ТОКЕН",
+  "ProjectRoot": "C:\\Users\\Полина\\Desktop\\BAKroom-main"
+}
+"@ | Set-Content C:\tools\bakroom-agent.config.json -Encoding UTF8
+```
+
+Агент автоматически перечитает конфиг при каждой попытке подключения и сам
+подключится к новому адресу без перезапуска.
 
 ## Командный набор
 
