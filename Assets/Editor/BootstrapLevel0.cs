@@ -140,6 +140,9 @@ namespace BAKroom.Editor
                 if (importer.filterMode != FilterMode.Trilinear) { importer.filterMode = FilterMode.Trilinear; changed = true; }
                 if (importer.sRGBTexture != !isNormal) { importer.sRGBTexture = !isNormal; changed = true; }
                 if (importer.anisoLevel != 8) { importer.anisoLevel = 8; changed = true; }
+                // Без этого Unity по умолчанию урезает импорт до 2048 — будущие 4K-текстуры
+                // (Tools/download_cc0_textures.py) молча даунскейлились бы.
+                if (importer.maxTextureSize != 8192) { importer.maxTextureSize = 8192; changed = true; }
                 if (importer.textureCompression != TextureImporterCompression.Compressed)
                 {
                     importer.textureCompression = TextureImporterCompression.Compressed;
