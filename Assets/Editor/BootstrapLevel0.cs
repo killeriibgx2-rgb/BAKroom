@@ -101,16 +101,47 @@ namespace BAKroom.Editor
 
         private static void EnsureLitShaderIncluded()
         {
-            Shader lit = Shader.Find("Universal Render Pipeline/Lit");
-            if (lit == null) return;
-
-            var shaders = new List<Shader>(GraphicsSettings.alwaysIncludedShaders ?? new Shader[0]);
-            if (!shaders.Contains(lit))
+            // В Unity 6.7 у GraphicsSettings нет публичного свойства alwaysIncludedShaders —
+            // список Always Included Shaders правится только через SerializedObject
+            // на ProjectSettings/GraphicsSettings.asset (свойство m_AlwaysIncludedShaders).
+            // Материалы создаются в рантайме через Shader.Find, поэтому без этого
+            // билдер может вырезать URP Lit из плеера.
+            try
             {
-                shaders.Add(lit);
-                GraphicsSettings.alwaysIncludedShaders = shaders.ToArray();
-                AssetDatabase.SaveAssets();
+                Shader lit = Shader.Find("Universal Render Pipeline/Lit");
+                if (lit == null) return;
+
+                const string graphicsSettingsPath = "ProjectSettings/GraphicsSettings.asset";
+                Object[] all = AssetDatabase.LoadAllAssetsAtPath(graphicsSettingsPath);
+                if (all == null || all.Length == 0)
+                {
+                    Debug.LogWarning("[BAKroom] GraphicsSettings.asset не найден через AssetDatabase — пропускаю Always Included.");
+                    return;
+                }
+
+                var serialized = new SerializedObject(all[0]);
+                SerializedProperty shadersProp = serialized.FindProperty("m_AlwaysIncludedShaders");
+                if (shadersProp == null)
+                {
+                    Debug.LogWarning("[BAKroom] В GraphicsSettings.asset нет m_AlwaysIncludedShaders — пропускаю.");
+                    return;
+                }
+
+                for (int i = 0; i < shadersProp.arraySize; i++)
+                {
+                    if (shadersProp.GetArrayElementAtIndex(i).objectReferenceValue == lit)
+                        return; // уже включён
+                }
+
+                shadersProp.InsertArrayElementAtIndex(shadersProp.arraySize);
+                shadersProp.GetArrayElementAtIndex(shadersProp.arraySize - 1).objectReferenceValue = lit;
+                serialized.ApplyModifiedProperties();
                 Debug.Log("[BAKroom] URP Lit добавлен в Always Included Shaders.");
+            }
+            catch (System.Exception ex)
+            {
+                // Редактор-скрипт не должен ронять открытие проекта ни при каких обстоятельствах.
+                Debug.LogWarning("[BAKroom] EnsureLitShaderIncluded пропущен: " + ex.Message);
             }
         }
 
