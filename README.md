@@ -13,7 +13,15 @@
 1. Открой проект в **Unity 6000.7.1f1** (LTS, как в `ProjectSettings/ProjectVersion.txt`).
 2. При открытии редактор сам создаст URP-ассет и сцену `Assets/Scenes/Level0.unity`
    (`Assets/Editor/BootstrapLevel0.cs`). Меню: `BAKroom/Создать/Сцена Level 0`.
-3. Нажми **Play** в сцене Level 0. Курсор захватится; Esc — отпустить, клик — продолжить.
+3. При **первом** запуске Unity спросит про новый Input System («Input System native
+   platform backend not enabled») — нажми **Enable and Restart**. Наш ввод рассчитан
+   на новый Input System; настройка сохранится в локальном `PlayerSettings.asset`,
+   диалог больше не появится.
+4. Открой сцену `Assets/Scenes/Level0.unity` (двойной клик в Project). В иерархии
+   там должен быть один объект `Level0Bootstrap` — мир строится кодом уже в Play.
+   Не путай с пустой сценой Untitled, которую Unity показывает при старте.
+5. Нажми **Play** в сцене Level 0, кликни по окну Game. Курсор захватится;
+   Esc — отпустить, клик — продолжить.
 
 Текстуры 4K (настоящие, с ambientCG): `python Tools/download_cc0_textures.py`,
 подробности — `Docs/Textures-Licenses.md`. Без этого шага игра работает на 1K-версиях
