@@ -1,48 +1,156 @@
 <#
 .SYNOPSIS
-BAKroom Remote Agent — мост между твоим Windows-ПК и агентом Arena.
+BAKroom Remote Agent — полный Computer Use: экран, мышь, клавиатура, окна,
+запуск программ, процессы, буфер обмена, видео-захват.
 
-Запускается на твоём ПК, сам выходит наружу к реле (NAT не мешает),
-принимает команды и возвращает результат: скриншоты, логи, инфо о железе,
-запуск Unity в batchmode, чтение/запись файлов строго внутри ProjectRoot.
+Работает на стандартных возможностях Windows 10/11 (PowerShell 5.1, .NET Framework,
+Win32 API через Add-Type). Зависимостей и прав администратора не требует.
 
-Зависимостей нет: PowerShell 5.1 + .NET Framework, встроенные в Windows 10/11.
-Ничего не ставит в автозагрузку, не меняет реестр, не требует прав админа.
-
-ЗАПУСК (в PowerShell, в папке проекта):
+ЗАПУСК (PowerShell в папке проекта):
   powershell -ExecutionPolicy Bypass -File .\Tools\RemoteAgent\bakroom-agent.ps1 `
       -Relay "https://ПОРТ-ПЕСОЧНИЦА.e2b.app" `
       -Token "ТОКЕН" `
       -ProjectRoot "C:\путь\к\BAKroom"
 
-Остановка: Ctrl+C или закрыть окно PowerShell.
+Остановка: Ctrl+C. Лог: %TEMP%\bakroom-agent.log
+
+Команды от агента:
+  ping, info, screenshot, video, windows, focus, activate_desktop, launch,
+  input (mouse_move / mouse_click / mouse_drag / key_press / key_type / scroll),
+  exec, read, write, list, processes, kill, clipboard, notify
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Relay,
     [Parameter(Mandatory = $true)][string]$Token,
     [Parameter(Mandatory = $true)][string]$ProjectRoot,
     [string]$AgentId = $env:COMPUTERNAME,
-    [double]$PollSeconds = 1.2
+    [double]$PollSeconds = 1.0
 )
 
 $ErrorActionPreference = 'Stop'
-$script:Version = '1.0'
+$script:Version = '2.0'
 $script:Relay = $Relay.TrimEnd('/')
 $script:Headers = @{ 'X-BAKroom-Token' = $Token }
 $script:Root = [IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\')
 $script:LogPath = Join-Path $env:TEMP 'bakroom-agent.log'
-$script:ExecSync = New-Object Object
-
-function Clamp-Int([int]$Value, [int]$Min, [int]$Max) {
-    if ($Value -lt $Min) { return $Min }
-    if ($Value -gt $Max) { return $Max }
-    return $Value
-}
 
 if (-not (Test-Path -LiteralPath $script:Root -PathType Container)) {
     throw "ProjectRoot не найден: $($script:Root)"
 }
 
+# --- Win32 P/Invoke ----------------------------------------------------------
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class Win32 {
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint GetWindowText(IntPtr hWnd, StringBuilder lpString, uint nMaxCount);
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool ReleaseCapture();
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X; public int Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    const uint INPUT_MOUSE = 0;
+    const uint INPUT_KEYBOARD = 1;
+    const uint KEYEVENTF_KEYUP = 0x02;
+    const uint KEYEVENTF_UNICODE = 0x04;
+    const uint KEYEVENTF_EXTENDEDKEY = 0x0100;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT {
+        public uint type;
+        public MIAPI union;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MIAPI {
+        public MOUSEINPUT mi;
+        public KEYBDINPUT ki;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT {
+        public int dx; public int dy; public uint mouseData;
+        public uint dwFlags; public uint time; public IntPtr dwExtraInfo;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT {
+        public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo;
+    }
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    public static uint SendMouseEvent(uint flags, uint data, int dx, int dy) {
+        INPUT[] inputs = new INPUT[1];
+        inputs[0].type = INPUT_MOUSE;
+        inputs[0].union.mi.dx = dx;
+        inputs[0].union.mi.dy = dy;
+        inputs[0].union.mi.mouseData = data;
+        inputs[0].union.mi.dwFlags = flags;
+        inputs[0].union.mi.dwExtraInfo = IntPtr.Zero;
+        return SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static uint SendKeyEvent(ushort vk, uint flags) {
+        INPUT[] inputs = new INPUT[1];
+        inputs[0].type = INPUT_KEYBOARD;
+        inputs[0].union.ki.wVk = vk;
+        inputs[0].union.ki.wScan = 0;
+        inputs[0].union.ki.dwFlags = flags;
+        inputs[0].union.ki.dwExtraInfo = IntPtr.Zero;
+        return SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static uint SendUnicodeText(string text) {
+        uint total = 0;
+        foreach (char ch in text) {
+            INPUT[] down = new INPUT[1];
+            down[0].type = INPUT_KEYBOARD;
+            down[0].union.ki.wVk = 0;
+            down[0].union.ki.wScan = (ushort)ch;
+            down[0].union.ki.dwFlags = KEYEVENTF_UNICODE;
+            INPUT[] up = new INPUT[1];
+            up[0].type = INPUT_KEYBOARD;
+            up[0].union.ki.wVk = 0;
+            up[0].union.ki.wScan = (ushort)ch;
+            up[0].union.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+            total += SendInput(1, down, Marshal.SizeOf(typeof(INPUT)));
+            total += SendInput(1, up, Marshal.SizeOf(typeof(INPUT)));
+        }
+        return total;
+    }
+
+    public static string GetWindowTitle(IntPtr hWnd) {
+        var sb = new StringBuilder(256);
+        GetWindowText(hWnd, sb, 256);
+        return sb.ToString();
+    }
+}
+'@
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+# --- утилиты ---------------------------------------------------------------
 function Write-Log([string]$Message) {
     $line = ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message)
     Write-Host $line
@@ -50,13 +158,19 @@ function Write-Log([string]$Message) {
 }
 
 function Invoke-RelayGet([string]$Path) {
-    return Invoke-RestMethod -Uri ($script:Relay + $Path) -Method Get -Headers $script:Headers -TimeoutSec 45
+    return Invoke-RestMethod -Uri ($script:Relay + $Path) -Method Get -Headers $script:Headers -TimeoutSec 60
 }
 
 function Invoke-RelayPost([string]$Path, $BodyObject) {
-    $json = ConvertTo-Json -InputObject $BodyObject -Depth 8 -Compress
+    $json = ConvertTo-Json -InputObject $BodyObject -Depth 10 -Compress
     return Invoke-RestMethod -Uri ($script:Relay + $Path) -Method Post -Headers $script:Headers `
-        -ContentType 'application/json; charset=utf-8' -Body $json -TimeoutSec 60
+        -ContentType 'application/json; charset=utf-8' -Body $json -TimeoutSec 120
+}
+
+function Clamp-Int([int]$Value, [int]$Min, [int]$Max) {
+    if ($Value -lt $Min) { return $Min }
+    if ($Value -gt $Max) { return $Max }
+    return $Value
 }
 
 function Resolve-SafePath([string]$Relative) {
@@ -74,33 +188,245 @@ function Resolve-SafePath([string]$Relative) {
     return $full
 }
 
+function Capture-Rect($Rect) {
+    $bmp = New-Object System.Drawing.Bitmap($Rect.Width, $Rect.Height)
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $gfx.CopyFromScreen($Rect.Location, [System.Drawing.Point]::Empty, $Rect.Size)
+        return $bmp
+    } finally {
+        $gfx.Dispose()
+    }
+}
+
+function Encode-Bitmap($Bmp) {
+    $ms = New-Object System.IO.MemoryStream
+    try {
+        $Bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        return [Convert]::ToBase64String($ms.ToArray())
+    } finally {
+        $ms.Dispose()
+        $Bmp.Dispose()
+    }
+}
+
+function Get-WindowInfo([IntPtr]$HWnd) {
+    $title = [Win32]::GetWindowTitle($HWnd)
+    $winPid = 0
+    [void][Win32]::GetWindowThreadProcessId($HWnd, [ref]$winPid)
+    $proc = $null
+    try { $proc = Get-Process -Id $winPid -ErrorAction Stop } catch { }
+    $rect = New-Object Win32+RECT
+    $visible = [Win32]::IsWindowVisible($HWnd)
+    $info = [ordered]@{
+        hwnd = [int]$HWnd
+        title = $title
+        process = if ($proc) { $proc.ProcessName } else { '?' }
+        pid = $winPid
+        visible = $visible
+    }
+    if ([Win32]::GetWindowRect($HWnd, [ref]$rect)) {
+        $info.left = $rect.Left
+        $info.top = $rect.Top
+        $info.right = $rect.Right
+        $info.bottom = $rect.Bottom
+        $info.width = [math]::Max(0, $rect.Right - $rect.Left)
+        $info.height = [math]::Max(0, $rect.Bottom - $rect.Top)
+    }
+    return $info
+}
+
+function Find-Windows([string]$Match) {
+    $result = New-Object System.Collections.ArrayList
+    $callback = {
+        param($hWnd, $lp)
+        if ([Win32]::IsWindowVisible($hWnd)) {
+            $info = Get-WindowInfo $hWnd
+            if ($info.title) {
+                if (-not $Match) {
+                    [void]$result.Add($info)
+                } else {
+                    if ($info.title -match $Match -or $info.process -match $Match) {
+                        [void]$result.Add($info)
+                    }
+                }
+            }
+        }
+        return $true
+    }
+    [Win32]::EnumWindows([Win32+EnumWindowsProc]$callback, [IntPtr]::Zero) | Out-Null
+    return @($result)
+}
+
+function Focus-Window([string]$Match) {
+    $wins = @(Find-Windows $Match)
+    if (-not $wins) { throw "Окно не найдено: $Match" }
+    $win = $wins | Sort-Object { $_.height * $_.width } -Descending | Select-Object -First 1
+    $fg = [Win32]::GetForegroundWindow()
+    $fgThread = 0
+    $fgPid = 0
+    if ($fg -ne [IntPtr]::Zero) {
+        $fgThread = [Win32]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+    }
+    $winPid = 0
+    $targetThread = [Win32]::GetWindowThreadProcessId([IntPtr]$win.hwnd, [ref]$winPid)
+    if ($targetThread -ne 0 -and $fgThread -ne 0 -and $targetThread -ne $fgThread) {
+        [Kernel32]::AttachThreadProcess([uint]$winPid, [uint]$fgThread) | Out-Null
+    }
+    [Win32]::ShowWindow([IntPtr]$win.hwnd, 9) | Out-Null
+    Start-Sleep -Milliseconds 100
+    [Win32]::SetForegroundWindow([IntPtr]$win.hwnd) | Out-Null
+    return $win
+}
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Kernel32 {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint AttachThreadProcess(uint dwProcessId, uint dwThreadId);
+}
+'@
+
+function Activate-DesktopWindow([string]$Match) {
+    # Скрыть все окна (активный рабочий стол), затем фокус на заданном окне
+    $all = @(Find-Windows $null)
+    $targetHwnd = 0
+    if ($Match) {
+        $win = Focus-Window $Match
+        $targetHwnd = [int]$win.hwnd
+    }
+    foreach ($w in $all) {
+        if ($w.title -and $w.hwnd -ne $targetHwnd) {
+            try { [Win32]::ShowWindow([IntPtr]$w.hwnd, 6) | Out-Null } catch { }
+        }
+    }
+    return [ordered]@{ ok = $true; minimized = $all.Count }
+}
+
+# --- ввод -------------------------------------------------------------------
+function Get-CursorPos {
+    $pt = New-Object Win32+POINT
+    [Win32]::GetCursorPos([ref]$pt) | Out-Null
+    return @($pt.X, $pt.Y)
+}
+
+function Move-MouseAbsolute([int]$X, [int]$Y, [int]$Steps = 1) {
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $nx = Clamp-Int ([int]$X) 0 $screen.Width
+    $ny = Clamp-Int ([int]$Y) 0 $screen.Height
+    $cur = Get-CursorPos
+    $steps = [math]::Max(1, [int]$Steps)
+    for ($i = 1; $i -le $steps; $i++) {
+        [Win32]::SetCursorPos([int](($cur[0] + ($nx - $cur[0]) * $i / $steps)),
+                              [int](($cur[1] + ($ny - $cur[1]) * $i / $steps))) | Out-Null
+        Start-Sleep -Milliseconds 6
+    }
+    return $true
+}
+
+function Move-MouseRelative([int]$Dx, [int]$Dy, [int]$Steps = 1) {
+    $cur = Get-CursorPos
+    return Move-MouseAbsolute ($cur[0] + [int]$Dx) ($cur[1] + [int]$Dy) ([int]$Steps)
+}
+
+function Click-Mouse([string]$Button = 'left', [int]$Count = 1) {
+    $down = 0; $up = 0
+    switch ($Button.ToLowerInvariant()) {
+        'left'   { $down = 0x02; $up = 0x04 }
+        'right'  { $down = 0x08; $up = 0x10 }
+        'middle' { $down = 0x20; $up = 0x40 }
+        default  { throw "Неизвестная кнопка мыши: $Button" }
+    }
+    for ($i = 0; $i -lt [math]::Max(1, [int]$Count); $i++) {
+        [Win32]::SendMouseEvent([uint]$down, 0, 0, 0) | Out-Null
+        Start-Sleep -Milliseconds 50
+        [Win32]::SendMouseEvent([uint]$up, 0, 0, 0) | Out-Null
+        Start-Sleep -Milliseconds 50
+    }
+    return $true
+}
+
+function Drag-Mouse([int]$X, [int]$Y, [int]$DurationMs = 400) {
+    $cur = Get-CursorPos
+    [Win32]::SendMouseEvent(0x02, 0, 0, 0) | Out-Null
+    [Win32]::ReleaseCapture() | Out-Null
+    $startX = $cur[0]; $startY = $cur[1]
+    $startTime = Get-Date
+    $dur = Clamp-Int ([int]$DurationMs) 50 10000
+    while (((Get-Date) - $startTime).TotalMilliseconds -lt $dur) {
+        $t = ((Get-Date) - $startTime).TotalMilliseconds / $dur
+        [Win32]::SetCursorPos([int](($startX + ($X - $startX) * $t)), [int](($startY + ($Y - $startY) * $t))) | Out-Null
+        Start-Sleep -Milliseconds 20
+    }
+    [Win32]::SetCursorPos($X, $Y) | Out-Null
+    [Win32]::SendMouseEvent(0x04, 0, 0, 0) | Out-Null
+    return $true
+}
+
+function Scroll-Mouse([int]$Delta, [int]$X = -1, [int]$Y = -1) {
+    if ($X -ge 0 -and $Y -ge 0) { [Win32]::SetCursorPos($X, $Y) | Out-Null }
+    $data = [uint]([math]::Abs([int]$Delta) * 0xFFFF)
+    [Win32]::SendMouseEvent(0x0800, $data, 0, 0) | Out-Null
+    return $true
+}
+
+# --- клавиатура -------------------------------------------------------------
+$script:VK = @{
+    'enter'=0x0D; 'return'=0x0D; 'esc'=0x1B; 'escape'=0x1B; 'space'=0x20
+    'backspace'=0x08; 'delete'=0x2E; 'del'=0x2E; 'insert'=0x2D
+    'home'=0x24; 'end'=0x23; 'pageup'=0x21; 'pagedown'=0x22
+    'up'=0x26; 'down'=0x28; 'left'=0x25; 'right'=0x27
+    'ctrl'=0x11; 'control'=0x11; 'alt'=0x12; 'shift'=0x10; 'win'=0x5B
+}
+for ($i = 1; $i -le 12; $i++) { $script:VK['f' + $i] = 0x7B + ($i - 1) }
+
+$script:VKExt = @{
+    0x25=1; 0x26=1; 0x27=1; 0x28=1; 0x21=1; 0x22=1; 0x23=1; 0x24=1
+    0x2D=1; 0x2E=1; 0x5B=1; 0x5C=1; 0x5D=1; 0x5E=1; 0x5F=1
+}
+
+function Get-VK([string]$Key) {
+    $k = $Key.ToLowerInvariant()
+    if ($script:VK.ContainsKey($k)) { return [int]$script:VK[$k] }
+    if ($k.Length -eq 1) {
+        $ch = [char]$k.ToUpperInvariant()
+        if ($ch -ge 'A' -and $ch -le 'Z') { return [int][char]$ch }
+        if ($ch -ge '0' -and $ch -le '9') { return [int][char]$ch }
+        throw "Не удалось определить клавишу: $Key"
+    }
+    throw "Не удалось определить клавишу: $Key"
+}
+
+function Press-Key([string]$Key, [int]$Count = 1) {
+    $vk = Get-VK $Key
+    $ext = if ($script:VKExt.ContainsKey([int]$vk)) { 0x0100 } else { 0 }
+    for ($i = 0; $i -lt [math]::Max(1, [int]$Count); $i++) {
+        [Win32]::SendKeyEvent([ushort]$vk, [uint]$ext) | Out-Null
+        Start-Sleep -Milliseconds 30
+        [Win32]::SendKeyEvent([ushort]$vk, [uint]($ext -bor 0x02)) | Out-Null
+        Start-Sleep -Milliseconds 30
+    }
+    return $true
+}
+
+function Type-Text([string]$Text) {
+    [Win32]::SendUnicodeText([string]$Text) | Out-Null
+    return $true
+}
+
+# --- запуск программ ---------------------------------------------------------
 function Find-UnityEditor {
     $found = @()
     $roots = @(
         'C:\Program Files\Unity\Hub\Editor',
         (Join-Path $env:LOCALAPPDATA 'Unity\Hub\Editor'),
-        'C:\Program Files\Unity\Editor',
-        'D:\Unity\Hub\Editor'
+        'C:\Program Files\Unity\Editor'
     )
     foreach ($r in $roots) {
         if (Test-Path -LiteralPath $r) {
             $found += Get-ChildItem -LiteralPath $r -Filter 'Unity.exe' -Recurse -ErrorAction SilentlyContinue |
                 ForEach-Object { $_.FullName }
-        }
-    }
-    $regRoots = @(
-        'HKLM:\SOFTWARE\Unity Technologies\Installer',
-        'HKCU:\SOFTWARE\Unity Technologies\Installer'
-    )
-    foreach ($rr in $regRoots) {
-        if (Test-Path -LiteralPath $rr) {
-            Get-ChildItem -LiteralPath $rr -ErrorAction SilentlyContinue | ForEach-Object {
-                $loc = (Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).Location
-                if ($loc) {
-                    $cand = Join-Path $loc 'Editor\Unity.exe'
-                    if (Test-Path -LiteralPath $cand) { $found += $cand }
-                }
-            }
         }
     }
     $cmd = Get-Command Unity.exe -ErrorAction SilentlyContinue
@@ -118,7 +444,6 @@ function Get-SystemInfo {
             vram_mb = if ($_.AdapterRAM) { [math]::Round($_.AdapterRAM / 1MB) } else { $null }
         }
     })
-    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
     return [ordered]@{
         agent_version = $script:Version
         computer = $env:COMPUTERNAME
@@ -128,68 +453,85 @@ function Get-SystemInfo {
         cores = if ($cpu) { $cpu.NumberOfCores } else { $null }
         ram_gb = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
         free_ram_gb = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
-        c_free_gb = if ($disk) { [math]::Round($disk.FreeSpace / 1GB, 1) } else { $null }
         gpus = $gpus
         unity_editors = @(Find-UnityEditor)
         project_root = $script:Root
-        python = @(Get-Command python, py -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
-        gh = @(Get-Command gh -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
         display = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.ToString()
     }
 }
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public class BAKroomWin32 {
-    [StructLayout(LayoutKind.Sequential)]
-    public struct RECT { public int Left, Top, Right, Bottom; }
-    [DllImport("user32.dll")]
-    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-}
-'@
-
-function Take-Screenshot([string]$WindowHint) {
-    $rect = $null
-    if ($WindowHint -and $WindowHint.ToLowerInvariant() -eq 'unity') {
-        $proc = Get-Process -ErrorAction SilentlyContinue |
-            Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match 'Unity|UnrealEditor' } |
-            Select-Object -First 1
-        if ($proc) {
-            $r = New-Object BAKroomWin32+RECT
-            if ([BAKroomWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$r)) {
-                $w = [math]::Max(1, $r.Right - $r.Left)
-                $h = [math]::Max(1, $r.Bottom - $r.Top)
-                $rect = New-Object System.Drawing.Rectangle($r.Left, $r.Top, $w, $h)
-            }
-        }
-    }
-    if (-not $rect) { $rect = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
-
-    $bmp = New-Object System.Drawing.Bitmap($rect.Width, $rect.Height)
-    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
-    $ms = New-Object System.IO.MemoryStream
-    try {
-        $gfx.CopyFromScreen($rect.Location, [System.Drawing.Point]::Empty, $rect.Size)
-        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-        return [ordered]@{
-            ok = $true
-            image_base64 = [Convert]::ToBase64String($ms.ToArray())
-            width = $rect.Width
-            height = $rect.Height
-            captured = if ($WindowHint) { $WindowHint } else { 'primary_screen' }
-        }
-    } finally {
-        $gfx.Dispose(); $bmp.Dispose(); $ms.Dispose()
-    }
+function Launch-Program([string]$Program, [string]$Arguments = '', [string]$WorkingDir = '') {
+    if (-not $Program) { throw 'Не задан Program' }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Program
+    if ($Arguments) { $psi.Arguments = $Arguments }
+    if ($WorkingDir -and (Test-Path -LiteralPath $WorkingDir)) { $psi.WorkingDirectory = $WorkingDir }
+    $psi.UseShellExecute = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    return [ordered]@{ ok = $true; pid = $proc.Id; program = $Program; arguments = $Arguments }
 }
 
+function Kill-Process([string]$Target) {
+    if (-not $Target) { throw 'Не задан Target' }
+    $tmp = 0
+    $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.ProcessName -eq $Target -or
+        ([int]::TryParse($Target, [Globalization.NumberStyles]::Integer, [Globalization.CultureInfo]::InvariantCulture, [ref]$tmp) -and $_.Id -eq $tmp)
+    })
+    if (-not $procs) { return @{ ok = $false; error = "Процесс не найден: $Target" } }
+    $killed = @()
+    foreach ($p in $procs) {
+        try { Stop-Process -Id $p.Id -Force -ErrorAction Stop | Out-Null; $killed += ($p.ProcessName + ':' + $p.Id) } catch { }
+    }
+    return [ordered]@{ ok = ($killed.Count -gt 0); killed = $killed }
+}
+
+function Get-ProcessList {
+    $items = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 60 | ForEach-Object {
+        [ordered]@{
+            name = $_.ProcessName
+            pid = $_.Id
+            cpu = if ($_.CPU) { [math]::Round($_.CPU, 1) } else { $null }
+            mem_mb = [math]::Round($_.WorkingSet64 / 1MB, 1)
+            window = $(if ($_.MainWindowTitle) { $_.MainWindowTitle } else { '' })
+        }
+    })
+    return [ordered]@{ ok = $true; processes = $items; count = $items.Count }
+}
+
+# --- файлы ------------------------------------------------------------------
+function Write-FileText([string]$Path, [string]$Content) {
+    $full = Resolve-SafePath $Path
+    $dir = [IO.Path]::GetDirectoryName($full)
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [IO.File]::WriteAllText($full, $Content, (New-Object System.Text.UTF8Encoding($false)))
+    return [ordered]@{ ok = $true; path = $full; bytes = (Get-Item -LiteralPath $full).Length }
+}
+
+function Read-FileText([string]$Path) {
+    $full = Resolve-SafePath $Path
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { throw "Файл не найден: $full" }
+    $text = Get-Content -LiteralPath $full -Raw -Encoding UTF8
+    return [ordered]@{ ok = $true; path = $full; length = $text.Length; content = $text }
+}
+
+function List-Directory([string]$Path) {
+    $full = Resolve-SafePath $Path
+    if (-not (Test-Path -LiteralPath $full)) { throw "Не найдено: $full" }
+    $items = @(Get-ChildItem -LiteralPath $full -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        [ordered]@{
+            name = $_.Name
+            type = if ($_.PSIsContainer) { 'dir' } else { 'file' }
+            bytes = if (-not $_.PSIsContainer) { $_.Length } else { $null }
+        }
+    })
+    return [ordered]@{ ok = $true; path = $full; count = $items.Count; items = $items }
+}
+
+# --- запуск команд -----------------------------------------------------------
 function Run-Exec([string]$CommandText, [int]$TimeoutSec) {
     if ([string]::IsNullOrWhiteSpace($CommandText)) { throw 'Пустая команда' }
-    # Защита от случайных деструктивных действий
-    if ($CommandText -match '(?i)(Remove-Item\s+.*-Recurse|rmdir\s+/s|del\s+/f\s+/s|format\s+[a-z]:|diskpart|shutdown|Stop-Computer|Restart-Computer|reg\s+delete)') {
+    if ($CommandText -match '(?i)(Remove-Item\s+.*-Recurse|rmdir\s+/s|del\s+/f\s+/s|format\s+[a-z]:|diskpart|shutdown|Stop-Computer|Restart-Computer|reg\s+delete|Clear-Disk)') {
         throw 'Команда отклонена политикой безопасности агента'
     }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -200,23 +542,12 @@ function Run-Exec([string]$CommandText, [int]$TimeoutSec) {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
-    $psi.StandardOutputEncoding = [Console]::OutputEncoding
-    $psi.StandardErrorEncoding = [Console]::OutputEncoding
-
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
     $sbOut = New-Object System.Text.StringBuilder
     $sbErr = New-Object System.Text.StringBuilder
-    $handlerOut = [System.Diagnostics.DataReceivedEventHandler] {
-        param($s, $e)
-        if ($e.Data -ne $null) { lock ($script:ExecSync) { [void]$sbOut.AppendLine($e.Data) } }
-    }
-    $handlerErr = [System.Diagnostics.DataReceivedEventHandler] {
-        param($s, $e)
-        if ($e.Data -ne $null) { lock ($script:ExecSync) { [void]$sbErr.AppendLine($e.Data) } }
-    }
-    $proc.add_OutputDataReceived($handlerOut)
-    $proc.add_ErrorDataReceived($handlerErr)
+    $proc.add_OutputDataReceived({ param($s, $e) if ($e.Data -ne $null) { [void]$sbOut.AppendLine($e.Data) } })
+    $proc.add_ErrorDataReceived({ param($s, $e) if ($e.Data -ne $null) { [void]$sbErr.AppendLine($e.Data) } })
     [void]$proc.Start()
     $proc.BeginOutputReadLine()
     $proc.BeginErrorReadLine()
@@ -237,71 +568,196 @@ function Run-Exec([string]$CommandText, [int]$TimeoutSec) {
     }
 }
 
-function Run-UnityBatch([string]$Method, [int]$TimeoutSec) {
-    $unity = @(Find-UnityEditor) | Select-Object -First 1
-    if (-not $unity) {
-        return @{ ok = $false; error = 'Unity.exe не найден. Укажи путь в Find-UnityEditor или установи Unity Hub.' }
+# --- видео-захват ------------------------------------------------------------
+function Capture-Video([int]$Seconds, [int]$Fps, [int]$Width, [int]$Height) {
+    $secs = Clamp-Int ([int]$Seconds) 1 60
+    $fps = Clamp-Int ([int]$Fps) 2 60
+    $w = Clamp-Int ([int]$Width) 160 3840
+    $h = Clamp-Int ([int]$Height) 120 2160
+
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $frameRect = $screen
+    if ($screen.Width -gt $w -or $screen.Height -gt $h) {
+        $scale = [math]::Min([double]$w / $screen.Width, [double]$h / $screen.Height)
+        $frameRect = New-Object System.Drawing.Rectangle(0, 0, [int]($screen.Width * $scale), [int]($screen.Height * $scale))
     }
-    $logDir = Join-Path $script:Root 'Logs'
-    if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
-    $logFile = Join-Path $logDir 'remote-unity.log'
-    $cmdLine = '"' + $unity + '" -batchmode -projectPath "' + $script:Root + '" -executeMethod "' + $Method + '" -logFile "' + $logFile + '" -quit'
-    $res = Run-Exec $cmdLine $TimeoutSec
-    $tail = ''
-    if (Test-Path -LiteralPath $logFile) {
-        $tail = (Get-Content -LiteralPath $logFile -Tail 120 -ErrorAction SilentlyContinue) -join "`n"
+
+    $framesDir = Join-Path $env:TEMP ('bakroom-video-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $framesDir -Force | Out-Null
+    $count = 0
+    try {
+        $start = Get-Date
+        $interval = 1.0 / $fps
+        while (((Get-Date) - $start).TotalSeconds -lt $secs) {
+            $frame = Capture-Rect $frameRect
+            $frame.Save((Join-Path $framesDir ('frame_{0:D6}.png' -f $count)), [System.Drawing.Imaging.ImageFormat]::Png)
+            $frame.Dispose()
+            $count++
+            $sleep = $interval - ((Get-Date) - $start).TotalSeconds % $interval
+            if ($sleep -gt 0.005) { Start-Sleep -Milliseconds ([int]($sleep * 1000)) }
+        }
+    } finally {
+        $zipPath = Join-Path $env:TEMP ('bakroom-video-' + [guid]::NewGuid().ToString('N') + '.zip')
+        try {
+            if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($framesDir, $zipPath, [System.IO.Compression.CompressionLevel]::Fastest)
+        } finally {
+            try { Remove-Item -LiteralPath $framesDir -Recurse -Force } catch { }
+        }
     }
-    $res['unity'] = $unity
-    $res['log_tail'] = $tail
-    return $res
+
+    $bytes = [IO.File]::ReadAllBytes($zipPath)
+    $base64 = [Convert]::ToBase64String($bytes)
+    try { Remove-Item -LiteralPath $zipPath -Force } catch { }
+
+    return [ordered]@{
+        ok = $true
+        frames = $count
+        fps = $fps
+        duration_sec = [math]::Round($secs, 1)
+        width = $frameRect.Width
+        height = $frameRect.Height
+        zip_base64 = $base64
+    }
 }
 
+# --- выполнение -------------------------------------------------------------
 function Execute-Command($Command) {
     $type = [string]$Command.type
     $cmdArgs = if ($Command.args) { $Command.args } else { @{} }
+
     switch ($type) {
         'ping' { return @{ ok = $true; pong = $true; time = (Get-Date).ToString('o') } }
-        'info' { return @{ ok = $true; info = (Get-SystemInfo) } }
-        'screenshot' { return (Take-Screenshot ([string]$cmdArgs.window)) }
+
+        'info' { return [ordered]@{ ok = $true; info = (Get-SystemInfo) } }
+
+        'screenshot' {
+            $window = if ($cmdArgs.window) { [string]$cmdArgs.window } else { $null }
+            if ($window -and $window -ne 'primary') {
+                $wins = @(Find-Windows $window)
+                if (-not $wins) { throw "Окно не найдено: $window" }
+                $win = $wins | Sort-Object { $_.height * $_.width } -Descending | Select-Object -First 1
+                Start-Sleep -Milliseconds 300
+                $rect = New-Object System.Drawing.Rectangle($win.left, $win.top, [math]::Max(1, $win.width), [math]::Max(1, $win.height))
+                $bmp = Capture-Rect $rect
+            } else {
+                $bmp = Capture-Rect ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)
+            }
+            return [ordered]@{
+                ok = $true
+                image_base64 = Encode-Bitmap $bmp
+                window = if ($window) { $window } else { 'primary_screen' }
+            }
+        }
+
+        'video' {
+            return Capture-Video ([int]$cmdArgs.seconds) ([int]$cmdArgs.fps) ([int]$cmdArgs.width) ([int]$cmdArgs.height)
+        }
+
+        'windows' {
+            $match = if ($cmdArgs.match) { [string]$cmdArgs.match } else { $null }
+            $wins = @(Find-Windows $match)
+            return [ordered]@{ ok = $true; count = $wins.Count; windows = $wins }
+        }
+
+        'focus' {
+            $win = Focus-Window ([string]$cmdArgs.match)
+            return [ordered]@{ ok = $true; focused = $win }
+        }
+
+        'activate_desktop' {
+            return Activate-DesktopWindow ([string]$cmdArgs.match)
+        }
+
+        'launch' {
+            return Launch-Program ([string]$cmdArgs.program) ([string]$cmdArgs.arguments) ([string]$cmdArgs.working_dir)
+        }
+
+        'kill' {
+            return Kill-Process ([string]$cmdArgs.target)
+        }
+
+        'processes' {
+            return Get-ProcessList
+        }
+
+        'input' {
+            $action = [string]$cmdArgs.action
+            switch ($action) {
+                'mouse_move' {
+                    if ($cmdArgs.relative -eq $true) {
+                        return Move-MouseRelative ([int]$cmdArgs.x) ([int]$cmdArgs.y) ([int]$cmdArgs.steps)
+                    }
+                    return Move-MouseAbsolute ([int]$cmdArgs.x) ([int]$cmdArgs.y) ([int]$cmdArgs.steps)
+                }
+                'mouse_click' { return Click-Mouse ([string]$cmdArgs.button) ([int]$cmdArgs.count) }
+                'mouse_drag' { return Drag-Mouse ([int]$cmdArgs.x) ([int]$cmdArgs.y) ([int]$cmdArgs.duration_ms) }
+                'key_press' { return Press-Key ([string]$cmdArgs.key) ([int]$cmdArgs.count) }
+                'key_type' { return Type-Text ([string]$cmdArgs.text) }
+                'scroll' { return Scroll-Mouse ([int]$cmdArgs.delta) ([int]$cmdArgs.x) ([int]$cmdArgs.y) }
+                default { throw "Неизвестное действие: $action" }
+            }
+        }
+
         'exec' {
             $t = 120
             if ($cmdArgs.timeout) { $t = Clamp-Int ([int]$cmdArgs.timeout) 1 900 }
             return (Run-Exec ([string]$cmdArgs.command) $t)
         }
-        'read' {
-            $p = Resolve-SafePath ([string]$cmdArgs.path)
-            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Файл не найден: $p" }
-            $text = Get-Content -LiteralPath $p -Raw -Encoding UTF8
-            return @{ ok = $true; path = $p; length = $text.Length; content = $text }
-        }
+
+        'read' { return Read-FileText ([string]$cmdArgs.path) }
+
         'write' {
-            $p = Resolve-SafePath ([string]$cmdArgs.path)
-            $dir = [IO.Path]::GetDirectoryName($p)
-            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-            [IO.File]::WriteAllText($p, [string]$cmdArgs.content, (New-Object System.Text.UTF8Encoding($false)))
-            return @{ ok = $true; path = $p; bytes = (Get-Item -LiteralPath $p).Length }
+            if ($cmdArgs.file) {
+                $local = [string]$cmdArgs.file
+                if (-not (Test-Path -LiteralPath $local)) { throw "Локальный файл не найден: $local" }
+                $text = Get-Content -LiteralPath $local -Raw -Encoding UTF8
+            } else {
+                $text = [string]$cmdArgs.content
+            }
+            return Write-FileText ([string]$cmdArgs.path) $text
         }
-        'unity_batch' {
-            $t = 600
-            if ($cmdArgs.timeout) { $t = Clamp-Int ([int]$cmdArgs.timeout) 10 1800 }
-            return (Run-UnityBatch ([string]$cmdArgs.method) $t)
+
+        'list' { return List-Directory ([string]$cmdArgs.path) }
+
+        'clipboard' {
+            Set-Clipboard -Value ([string]$cmdArgs.text)
+            $value = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+            return [ordered]@{ ok = $true; length = if ($value) { $value.Length } else { 0 }; text = $value }
         }
+
+        'notify' {
+            $msg = [string]$cmdArgs.message
+            if (-not $msg) { throw 'Не задано message' }
+            try {
+                $ni = New-Object System.Windows.Forms.NotifyIcon
+                $ni.Icon = [System.Drawing.SystemIcons]::Information
+                $ni.Visible = $true
+                $ni.ShowBalloonTip(3000, 'BAKroom Remote Agent', $msg, [System.Windows.Forms.ToolTipIcon]::Info)
+                Start-Sleep -Milliseconds 1500
+                $ni.Visible = $false
+                $ni.Dispose()
+            } catch { }
+            return @{ ok = $true; notified = $msg }
+        }
+
         default { return @{ ok = $false; error = "Неизвестная команда: $type" } }
     }
 }
 
-# --- Подключение к реле ---
-Write-Log "BAKroom Remote Agent $($script:Version) | relay=$($script:Relay) | root=$($script:Root)"
-$hello = @{ agent_id = $AgentId; info = @{ start = (Get-Date).ToString('o'); pid = $PID } }
+# --- подключение и главный цикл --------------------------------------------
+$hello = @{ agent_id = $AgentId; info = @{ start = (Get-Date).ToString('o'); pid = $PID; version = $script:Version } }
 $connected = $false
+$attempts = 0
 while (-not $connected) {
+    $attempts++
     try {
         [void](Invoke-RelayPost '/agent/hello' $hello)
         $connected = $true
-        Write-Log "Подключено к реле как '$AgentId'. Ожидание команд..."
+        Write-Log "Подключено к реле как '$AgentId' (попытка $attempts). Computer Use готов."
     } catch {
         Write-Log ("Нет связи с реле: " + $_.Exception.Message)
-        Start-Sleep -Seconds 3
+        if ($attempts % 10 -eq 0) { Start-Sleep -Seconds 5 } else { Start-Sleep -Seconds 3 }
     }
 }
 
