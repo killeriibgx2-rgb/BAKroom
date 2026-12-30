@@ -1,25 +1,24 @@
 using System;
 using UnityEngine;
-using BAKroom.Audio;
 using BAKroom.Core;
 
 namespace BAKroom.Player
 {
     /// <summary>
-    /// Первое лицо в логике головной камеры: тело поворачивается с небольшим отставанием,
-    /// голова быстрее, будущий ArmsPivot — ещё медленнее. Плюс лёгкое покачивание и крен
-    /// от скорости поворота/стрейфа.
+    /// Ходьба от первого лица: тело поворачивается с небольшим отставанием,
+    /// голова быстрее — камера не приклеена к корпусу как в шутерах-«кликере».
+    /// Плюс покачивание при ходьбе, крен от скорости поворота и стрейфа,
+    /// приседание, спринт с расширением FOV и прыжок.
     ///
-    /// Сейчас в сцене видимых рук нет: камерный проп и руки — следующим слоем. Логика
-    /// отставания для ArmsPivot уже заложена и включитcя, как только появится вьюмодель.
+    /// GhostMode (F8) — полёт для отладки генерации: CharacterController отключается,
+    /// движение идёт по взгляду камеры.
     /// </summary>
     public class PlayerController : MonoBehaviour
     {
         public static PlayerController Instance { get; private set; }
 
-        [Header("Визор")]
+        [Header("Камера")]
         public Transform Head;
-        public Transform ArmsPivot;
         public float MouseSensitivity = 2.1f;
 
         [Header("Движение")]
@@ -36,6 +35,7 @@ namespace BAKroom.Player
         public bool IsSprinting { get; private set; }
         public float DistanceFromOrigin => new Vector2(transform.position.x, transform.position.z).magnitude;
 
+        /// <summary>position — точка шага в мире, sprint — бежит ли игрок. Подписка для звука шагов позже.</summary>
         public event Action<Vector3, bool> Footstepped;
 
         private CharacterController _cc;
@@ -44,15 +44,12 @@ namespace BAKroom.Player
         private float _headYaw;
         private float _pitch;
         private float _headPitch;
-        private float _armsYaw;
-        private float _armsPitch;
         private float _velocityY;
         private Vector3 _horizontalVelocity;
         private float _crouchAmount;
         private float _bobPhase;
         private float _stepDistance;
         private float _roll;
-        private bool _jumpQueued;
         private Vector2 _smoothLook;
         private Camera _camera;
         private float _baseFov = 72f;
@@ -77,10 +74,10 @@ namespace BAKroom.Player
 
         public void SetLookYaw(float yawDegrees, float pitchDegrees = 0f)
         {
-            _targetYaw = _bodyYaw = _headYaw = _armsYaw = yawDegrees;
-            _pitch = _headPitch = _armsPitch = Mathf.Clamp(pitchDegrees, -85f, 85f);
+            _targetYaw = _bodyYaw = _headYaw = yawDegrees;
+            _pitch = _headPitch = Mathf.Clamp(pitchDegrees, -85f, 85f);
             transform.rotation = Quaternion.Euler(0f, yawDegrees, 0f);
-            ApplyHeadPose(0f, 0f, 0f, 0f);
+            ApplyHeadPose(0f, 0f, 0f);
         }
 
         public void SetGhostMode(bool ghost)
@@ -121,9 +118,7 @@ namespace BAKroom.Player
 
             _headYaw = DampAngle(_headYaw, _targetYaw, 20f, dt);
             _bodyYaw = DampAngle(_bodyYaw, _targetYaw, 8f, dt);
-            _armsYaw = DampAngle(_armsYaw, _targetYaw, 5f, dt);
             _headPitch = Mathf.Lerp(_headPitch, _pitch, 1f - Mathf.Exp(-20f * dt));
-            _armsPitch = Mathf.Lerp(_armsPitch, _pitch, 1f - Mathf.Exp(-6f * dt));
 
             float yawVelocity = Mathf.DeltaAngle(prevHeadYaw, _headYaw) / dt;
 
@@ -154,12 +149,12 @@ namespace BAKroom.Player
             Quaternion bodyRot = Quaternion.Euler(0f, _bodyYaw, 0f);
             Vector3 forward = bodyRot * Vector3.forward;
             Vector3 right = bodyRot * Vector3.right;
-            Vector3 desired = (forward * inputZ + right * inputX);
+            Vector3 desired = forward * inputZ + right * inputX;
             if (desired.sqrMagnitude > 1f) desired.Normalize();
             desired *= speed;
 
             float accelRate = Acceleration;
-            if (_cc != null && !_cc.isGrounded) accelRate *= 0.35f; // в воздухе разгон/торможение инерционнее
+            if (_cc != null && !_cc.isGrounded) accelRate *= 0.35f;
             float accelK = 1f - Mathf.Exp(-accelRate * dt);
             _horizontalVelocity = Vector3.Lerp(_horizontalVelocity, desired, accelK);
 
@@ -204,7 +199,6 @@ namespace BAKroom.Player
                 {
                     _stepDistance = 0f;
                     Vector3 stepPos = transform.position + Vector3.up * 0.4f;
-                    AudioManager.Instance?.PlayFootstep(stepPos, IsSprinting);
                     Footstepped?.Invoke(stepPos, IsSprinting);
                 }
             }
@@ -216,7 +210,6 @@ namespace BAKroom.Player
 
             float bobY = Mathf.Abs(Mathf.Sin(_bobPhase)) * 0.028f * Mathf.Clamp01(planarSpeed / 4f);
             float swayX = Mathf.Sin(_bobPhase * 0.5f) * 0.018f * Mathf.Clamp01(planarSpeed / 4f);
-            if (_cc != null && _cc.isGrounded) bobY += 0f;
 
             _landDip *= Mathf.Exp(-6.5f * dt);
             if (_camera != null)
@@ -226,24 +219,16 @@ namespace BAKroom.Player
             }
 
             transform.rotation = Quaternion.Euler(0f, _bodyYaw, 0f);
-            ApplyHeadPose(bobY, swayX, rollTarget, yawVelocity);
-            ApplyArmsPose(dt);
+            ApplyHeadPose(bobY, swayX, rollTarget);
         }
 
-        private void ApplyHeadPose(float bobY, float swayX, float roll, float yawVelocity)
+        private void ApplyHeadPose(float bobY, float swayX, float roll)
         {
             if (Head == null) return;
             float baseY = Mathf.Lerp(1.58f, 1.05f, _crouchAmount) - _landDip;
             float localYaw = Mathf.DeltaAngle(_bodyYaw, _headYaw);
             Head.localPosition = new Vector3(swayX, baseY + bobY, 0.08f);
-            Head.localRotation = Quaternion.Euler(_headPitch, localYaw, roll);
-        }
-
-        private void ApplyArmsPose(float dt)
-        {
-            if (ArmsPivot == null) return;
-            float localYaw = Mathf.DeltaAngle(_bodyYaw, _armsYaw);
-            ArmsPivot.localRotation = Quaternion.Euler(_armsPitch, localYaw, _roll * 0.45f);
+            Head.localRotation = Quaternion.Euler(_headPitch, localYaw, _roll);
         }
 
         private static float DampAngle(float current, float target, float lambda, float dt)

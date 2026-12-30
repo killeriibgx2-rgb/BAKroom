@@ -1,56 +1,116 @@
+using System.Text;
 using UnityEngine;
-using UnityEngine.EventSystems;
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem.UI;
-#endif
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.UI;
-using BAKroom.Audio;
 using BAKroom.Level;
 using BAKroom.Player;
-using BAKroom.UI;
 
 namespace BAKroom.Core
 {
     /// <summary>
-    /// Рантайм-сборка сцены Level 0: игрок, генератор, пул света, звук, постобработка и UI
-    /// создаются кодом. В редакторе достаточно пустой сцены с этим компонентом —
-    /// её создаёт Assets/Editor/BootstrapLevel0.cs.
+    /// Рантайм-сборка Level 0: игрок, генератор мира, пул света, постобработка и
+    /// отладочный HUD создаются кодом. В редакторе достаточно пустой сцены с этим
+    /// компонентом — её создаёт Assets/Editor/BootstrapLevel0.cs.
+    ///
+    /// Это первый рабочий срез после пересборки проекта: текстуры, объёмные стены/
+    /// плинтусы/потолок/лампы, бесконечная генерация и ходьба. Меню, звук и сущности
+    /// — следующие слои поверх этого каркаса, а не внутри него.
     /// </summary>
     public class Level0Bootstrap : MonoBehaviour
     {
+        private static readonly Vector3 SpawnPoint = new Vector3(1.5f, 0.02f, 1.5f);
+        private const float SpawnYaw = 20f;
+
+        private PlayerController _player;
+        private LevelGenerator _level;
+        private Level0LightingRig _lighting;
+        private Bloom _bloom;
+        private Text _hudText;
+        private GameObject _pauseHint;
+        private float _hudTimer;
+        private readonly StringBuilder _hudBuilder = new StringBuilder(512);
+
         private void Awake()
         {
             QualityTier.Apply(QualityTier.Current);
-            EnsureEventSystem();
+            QualityTier.Changed += OnQualityChanged;
             CreatePostProcessing();
 
-            PlayerController player = CreatePlayer();
+            _player = CreatePlayer();
+            _player.ControlsEnabled = false;
 
             var worldGo = new GameObject("Level0World");
-            var level = worldGo.AddComponent<LevelGenerator>();
-            level.Init(player.transform);
+            _level = worldGo.AddComponent<LevelGenerator>();
+            _level.Init(_player.transform);
 
-            var lighting = worldGo.AddComponent<Level0LightingRig>();
-            lighting.Init(level, player.transform);
+            _lighting = worldGo.AddComponent<Level0LightingRig>();
+            _lighting.Init(_level, _player.transform);
 
-            var audioGo = new GameObject("AmbientAudio");
-            var audio = audioGo.AddComponent<AudioManager>();
+            CreateHud();
+            LockCursor();
+        }
 
-            Canvas canvas = CreateCanvas();
+        private void OnDestroy()
+        {
+            QualityTier.Changed -= OnQualityChanged;
+        }
 
-            var menuGo = new GameObject("StartMenu", typeof(RectTransform));
-            menuGo.transform.SetParent(canvas.transform, false);
-            var menu = menuGo.AddComponent<StartMenu>();
+        private void Update()
+        {
+            bool locked = Cursor.lockState == CursorLockMode.Locked;
 
-            var adminGo = new GameObject("AdminPanel");
-            adminGo.transform.SetParent(canvas.transform, false);
-            var admin = adminGo.AddComponent<AdminPanel>();
+            if (GameInput.EscapePressed() && locked) UnlockCursor();
+            if (!locked && GameInput.MouseClicked()) LockCursor();
+            locked = Cursor.lockState == CursorLockMode.Locked;
 
-            var gmGo = new GameObject("GameManager");
-            var game = gmGo.AddComponent<GameManager>();
-            game.Bind(player, level, lighting, audio, menu, admin);
+            if (_player != null) _player.ControlsEnabled = locked;
+            if (_pauseHint != null) _pauseHint.SetActive(!locked);
+
+            if (locked)
+            {
+                if (GameInput.QualityCyclePressed()) QualityTier.CycleNext();
+                if (GameInput.GhostTogglePressed() && _player != null)
+                    _player.SetGhostMode(!_player.GhostMode);
+                if (GameInput.ResetPressed() && _player != null)
+                    _player.Teleport(SpawnPoint, SpawnYaw);
+            }
+
+            _hudTimer -= Time.deltaTime;
+            if (_hudTimer <= 0f)
+            {
+                _hudTimer = 0.25f;
+                RefreshHud();
+            }
+        }
+
+        private void OnQualityChanged(QualityTier.Tier tier)
+        {
+            if (_bloom != null)
+            {
+                // Bloom — одна из самых дорогих пост-обработок на встройке, на Potato почти глушим.
+                _bloom.intensity.value = tier switch
+                {
+                    QualityTier.Tier.Ultra => 0.42f,
+                    QualityTier.Tier.High => 0.34f,
+                    QualityTier.Tier.Medium => 0.26f,
+                    QualityTier.Tier.Low => 0.18f,
+                    _ => 0.10f
+                };
+            }
+            if (_lighting != null) _lighting.RefreshNow();
+        }
+
+        private void LockCursor()
+        {
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+
+        private void UnlockCursor()
+        {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
         }
 
         private PlayerController CreatePlayer()
@@ -73,9 +133,9 @@ namespace BAKroom.Core
             var cam = headGo.AddComponent<Camera>();
             cam.fieldOfView = 72f;
             cam.nearClipPlane = 0.05f;
-            cam.farClipPlane = 260f;
+            cam.farClipPlane = 220f;
             cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(0.035f, 0.033f, 0.025f, 1f);
+            cam.backgroundColor = new Color(0.030f, 0.028f, 0.020f, 1f);
 
             var additional = headGo.AddComponent<UniversalAdditionalCameraData>();
             additional.renderPostProcessing = true;
@@ -83,8 +143,8 @@ namespace BAKroom.Core
             headGo.AddComponent<AudioListener>();
 
             controller.Head = headGo.transform;
-            root.transform.position = new Vector3(0f, 0.02f, 0f);
-            controller.SetLookYaw(0f, 0f);
+            root.transform.position = SpawnPoint;
+            controller.SetLookYaw(SpawnYaw, 0f);
             return controller;
         }
 
@@ -101,17 +161,17 @@ namespace BAKroom.Core
             tone.mode.overrideState = true;
             tone.mode.value = TonemappingMode.ACES;
 
-            var bloom = profile.Add<Bloom>(true);
-            bloom.threshold.overrideState = true;
-            bloom.threshold.value = 0.85f;
-            bloom.intensity.overrideState = true;
-            bloom.intensity.value = 0.32f;
-            bloom.scatter.overrideState = true;
-            bloom.scatter.value = 0.55f;
+            _bloom = profile.Add<Bloom>(true);
+            _bloom.threshold.overrideState = true;
+            _bloom.threshold.value = 0.9f;
+            _bloom.intensity.overrideState = true;
+            _bloom.intensity.value = 0.3f;
+            _bloom.scatter.overrideState = true;
+            _bloom.scatter.value = 0.55f;
 
             var vignette = profile.Add<Vignette>(true);
             vignette.intensity.overrideState = true;
-            vignette.intensity.value = 0.34f;
+            vignette.intensity.value = 0.32f;
             vignette.smoothness.overrideState = true;
             vignette.smoothness.value = 0.78f;
 
@@ -120,32 +180,89 @@ namespace BAKroom.Core
             color.contrast.value = 6f;
             color.saturation.overrideState = true;
             color.saturation.value = -8f;
+            color.postExposure.overrideState = true;
+            color.postExposure.value = 0.12f;
 
             volume.sharedProfile = profile;
         }
 
-        private Canvas CreateCanvas()
+        private void CreateHud()
         {
-            var go = new GameObject("UICanvas");
-            var canvas = go.AddComponent<Canvas>();
+            var canvasGo = new GameObject("DebugCanvas", typeof(Canvas));
+            var canvas = canvasGo.GetComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            var scaler = go.AddComponent<CanvasScaler>();
+            var scaler = canvasGo.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1920f, 1080f);
-            go.AddComponent<GraphicRaycaster>();
-            return canvas;
+
+            Font font = Font.CreateDynamicFontFromOSFont(new[] { "Arial", "DejaVu Sans", "Liberation Sans" }, 16);
+
+            var hudGo = new GameObject("DebugHud", typeof(RectTransform));
+            hudGo.transform.SetParent(canvasGo.transform, false);
+            _hudText = hudGo.AddComponent<Text>();
+            _hudText.font = font;
+            _hudText.fontSize = 16;
+            _hudText.color = new Color(1f, 0.95f, 0.8f, 0.92f);
+            _hudText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _hudText.verticalOverflow = VerticalWrapMode.Overflow;
+            var rt = hudGo.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.anchoredPosition = new Vector2(12f, -12f);
+            rt.sizeDelta = new Vector2(640f, 220f);
+
+            // Точка прицела по центру.
+            var dotGo = new GameObject("Crosshair", typeof(RectTransform));
+            dotGo.transform.SetParent(canvasGo.transform, false);
+            var dot = dotGo.AddComponent<Image>();
+            dot.color = new Color(1f, 1f, 1f, 0.55f);
+            var drt = dotGo.GetComponent<RectTransform>();
+            drt.anchorMin = drt.anchorMax = new Vector2(0.5f, 0.5f);
+            drt.pivot = new Vector2(0.5f, 0.5f);
+            drt.sizeDelta = new Vector2(3f, 3f);
+
+            var hintGo = new GameObject("PauseHint", typeof(RectTransform));
+            hintGo.transform.SetParent(canvasGo.transform, false);
+            var hint = hintGo.AddComponent<Text>();
+            hint.font = font;
+            hint.fontSize = 28;
+            hint.alignment = TextAnchor.MiddleCenter;
+            hint.color = new Color(1f, 0.95f, 0.8f, 0.95f);
+            hint.text = "Клик — продолжить\nEsc — отпустить курсор";
+            var hrt = hintGo.GetComponent<RectTransform>();
+            hrt.anchorMin = hrt.anchorMax = new Vector2(0.5f, 0.5f);
+            hrt.pivot = new Vector2(0.5f, 0.5f);
+            hrt.sizeDelta = new Vector2(700f, 120f);
+            _pauseHint = hintGo;
+            _pauseHint.SetActive(false);
+
+            RefreshHud();
         }
 
-        private static void EnsureEventSystem()
+        private void RefreshHud()
         {
-            if (FindAnyObjectByType<EventSystem>() != null) return;
-            var go = new GameObject("EventSystem");
-            go.AddComponent<EventSystem>();
-#if ENABLE_INPUT_SYSTEM
-            go.AddComponent<InputSystemUIInputModule>();
-#else
-            go.AddComponent<StandaloneInputModule>();
-#endif
+            if (_hudText == null || _player == null) return;
+            var b = _hudBuilder;
+            b.Clear();
+            Vector3 p = _player.transform.position;
+            int fps = Time.deltaTime > 0f ? Mathf.RoundToInt(1f / Time.deltaTime) : 0;
+            b.AppendLine("BAKroom — Level 0 (сборка заново: текстуры/стены/генерация/ходьба)");
+            b.Append($"Пресет: {QualityTier.Current}  |  FPS: {fps}  |  RenderScale: {QualityTier.RenderScale:0.00}  |  Текстуры: мип-лимит {QualityTier.TextureMipmapLimit}");
+            b.AppendLine();
+            b.Append($"Позиция: {p.x:0.0}, {p.y:0.0}, {p.z:0.0}  |  От спауна: {_player.DistanceFromOrigin:0} м");
+            b.AppendLine();
+            if (_level != null)
+                b.Append($"Чанков загружено: {_level.LoadedChunkCount}, в очереди: {_level.PendingChunkCount}");
+            b.AppendLine();
+            if (_lighting != null)
+                b.Append($"Живых источников света: {_lighting.ActiveLightCount}");
+            b.AppendLine();
+            if (_player.GhostMode) b.AppendLine("РЕЖИМ ПРИЗРАКА (F8 — выключить)");
+            b.Append("WASD — движение • Мышь — камера • Shift — спринт • Ctrl/C — присед • Пробел — прыжок");
+            b.AppendLine();
+            b.Append("F1 — граф. пресет • F8 — полёт • R — к спауну • Esc — курсор");
+            _hudText.text = b.ToString();
         }
     }
 }

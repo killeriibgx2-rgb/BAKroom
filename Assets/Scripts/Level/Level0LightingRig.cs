@@ -9,7 +9,6 @@ namespace BAKroom.Level
     {
         public static float Evaluate(int seed, float phase, float time)
         {
-            if (Level0LightingRig.FreezeFlicker) return 1f;
             float t = time + phase * 17.13f;
             int mode = Mathf.Abs(seed) % 3;
             if (mode == 0)
@@ -48,14 +47,18 @@ namespace BAKroom.Level
     }
 
     /// <summary>
-    /// Панели на потолке светятся все, но настоящие источники света в сцене — ограниченный пул.
-    /// Риг назначает свет только ближайшим живым панелям вокруг игрока, а тени включает лишь
-    /// для нескольких ближайших. Поэтому в глубине остаются тёмные места без ламп, а цена света не растёт бесконечно.
+    /// Трубки светятся все (эмиссия материалов), но настоящие источники света в сцене —
+    /// ограниченный пул спотов. Риг назначает свет ближайшим живым светильникам вокруг
+    /// игрока; тени — только нескольким самым близким и только если пресет их разрешает
+    /// (на Potato пул без теней: свет есть, а цены теней нет).
+    ///
+    /// «Настоящая трассировка лучей» на железе без RT недоступна физически, поэтому
+    /// реализм здесь покупается запечённым/плоским ambient-фолбэком, эмиссией трубок,
+    /// bloom'ом и отражениями от reflection probe — это и есть фейк-RT для слабых машин.
+    /// На Potatо всё это частично отключается пресетами, но картинка не рассыпается.
     /// </summary>
     public class Level0LightingRig : MonoBehaviour
     {
-        public static bool FreezeFlicker { get; set; }
-
         private const int MaxPool = 32;
 
         private LevelGenerator _level;
@@ -66,7 +69,7 @@ namespace BAKroom.Level
 
         private float _assignTimer;
         private int _assignedVersion = -1;
-        private readonly Color _lightColor = new Color(0.94f, 0.90f, 0.80f, 1f);
+        private readonly Color _lightColor = new Color(0.95f, 0.91f, 0.81f, 1f);
 
         public int ActiveLightCount { get; private set; }
 
@@ -186,7 +189,7 @@ namespace BAKroom.Level
                 {
                     v = 0.97f + 0.03f * Mathf.Sin(Time.time * 11f + panel.Phase * 39f);
                 }
-                _pool[i].intensity = 7.0f * panel.BaseIntensity * v;
+                _pool[i].intensity = 16f * panel.BaseIntensity * v;
             }
         }
     }
